@@ -579,10 +579,10 @@ private fun TabGridCard(
     Box(
         modifier = modifier
             .shadow(
-                elevation = if (tabState.isRunning) 12.dp else 4.dp,
+                elevation = if (tabState.isRunning) 4.dp else 2.dp,
                 shape = shape,
-                ambientColor = if (tabState.isRunning) statusColor.copy(alpha = 0.45f) else accent.copy(alpha = 0.25f),
-                spotColor = accent.copy(alpha = 0.28f),
+                ambientColor = if (tabState.isRunning) statusColor.copy(alpha = 0.25f) else accent.copy(alpha = 0.14f),
+                spotColor = accent.copy(alpha = 0.16f),
             )
             .clip(shape)
             .background(
@@ -693,22 +693,22 @@ private fun TabGridCard(
                 val showLiveWebView = tabState.isRunning || hasActivePage
 
                 if (!isZoomedOut && allowWebViewMount) {
+                    val targetAlpha = if (showLiveWebView) 1f else 0f
                     AndroidView(
                         factory = { ctx ->
                             ScaledWebViewHost(ctx).also { host ->
                                 host.attachWebView(
                                     webView = controller.getOrCreateWebView(),
                                     compact = true,
-                                    alpha = if (showLiveWebView) 1f else 0f,
+                                    alpha = targetAlpha,
                                 )
                             }
                         },
                         update = { host ->
-                            val wv = controller.getOrCreateWebView()
                             host.attachWebView(
-                                webView = wv,
+                                webView = controller.getOrCreateWebView(),
                                 compact = true,
-                                alpha = if (showLiveWebView) 1f else 0f,
+                                alpha = targetAlpha,
                             )
                         },
                         modifier = Modifier.fillMaxSize(),

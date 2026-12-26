@@ -82,6 +82,7 @@ class TabAutomationEngine(
         var phone2fa: String = "",
         var phone2faNational: String = "",
         var phone2faCountry: Country2Fa = Country2Fa.US,
+        var contactPhoneAdded: Boolean = false,
         var twoFaKey: String = "",
         var passwordFilledOnDob: Boolean = false,
         var isStandaloneDobPage: Boolean = false,
@@ -242,6 +243,7 @@ class TabAutomationEngine(
         ctx.preMetaMailIds.clear()
         ctx.phone2fa = ""
         ctx.phone2faNational = ""
+        ctx.contactPhoneAdded = false
         ctx.twoFaKey = ""
         ctx.dob = null
         ctx.passwordFilledOnDob = false
@@ -386,7 +388,7 @@ class TabAutomationEngine(
             "fill_phone_2fa" -> stepFillPhone2fa(ctx)
             "click_next_2fa" -> stepNext2fa()
             "open_contact_points" -> stepOpenContactPoints()
-            "click_add_contact" -> stepClickAddContact()
+            "click_add_contact" -> stepClickAddContact(ctx)
             "click_add_mobile" -> stepClickAddMobile(ctx)
             "fill_phone_contact" -> stepFillPhoneContact(ctx)
             "open_2fa_auth_url" -> stepOpen2faAuthUrl()
@@ -830,10 +832,32 @@ class TabAutomationEngine(
         val isTwoFactorTarget = targetUrl.lowercase().contains("two_factor")
         val isContactTarget = targetUrl.lowercase().contains("contact_points")
 
-        for (navAttempt in 0 until 3) {
-            controller.loadUrl(targetUrl)
+        // If the tab is already loading accountscenter.meta.com, wait calmly instead of cancelling it!
+        val initialUrl = controller.getUrl()
+        if (!AccountsCenterRoutes.isWrongAccountsCenterPageForTarget(initialUrl, targetUrl) &&
+            AccountsCenterRoutes.isAccountsCenterOrMetaFlowUrl(initialUrl) &&
+            !AccountsCenterRoutes.isMetaQuestUrl(initialUrl) &&
+            hasTargetAccountsCenterControls(targetUrl)
+        ) {
+            return initialUrl
+        }
+        if (controller.isLoadingUrlMatching("accountscenter.meta.com") ||
+            controller.isLoadingUrlMatching("auth.meta.com")
+        ) {
             dom.waitForTabComplete(9000L, "accountscenter.meta.com")
-            dom.interruptibleDelay(260L)
+            val settled = controller.getUrl()
+            if (AccountsCenterRoutes.isAccountsCenterOrMetaFlowUrl(settled) &&
+                !AccountsCenterRoutes.isMetaQuestUrl(settled) &&
+                !AccountsCenterRoutes.isWrongAccountsCenterPageForTarget(settled, targetUrl)
+            ) {
+                return settled
+            }
+        }
+
+        for (navAttempt in 0 until 3) {
+            controller.loadUrl(targetUrl, stopCurrentFirst = navAttempt == 0)
+            dom.waitForTabComplete(11_000L, "accountscenter.meta.com")
+            dom.interruptibleDelay(320L)
 
             val actualUrl = controller.getUrl()
             if (AccountsCenterRoutes.isAccountsCenterOrMetaFlowUrl(actualUrl)) {
@@ -842,7 +866,7 @@ class TabAutomationEngine(
                     continue
                 }
                 if (AccountsCenterRoutes.isWrongAccountsCenterPageForTarget(actualUrl, targetUrl)) {
-                    dom.interruptibleDelay(350L)
+                    dom.interruptibleDelay(400L)
                     val settledUrl = controller.getUrl()
                     if (!AccountsCenterRoutes.isWrongAccountsCenterPageForTarget(settledUrl, targetUrl) ||
                         hasTargetAccountsCenterControls(targetUrl)
@@ -851,8 +875,8 @@ class TabAutomationEngine(
                     }
                     recordLog("Landed on Accounts Center ($settledUrl) instead of $label — forcing $targetUrl...")
                     dom.navigateAssignUrl(targetUrl)
-                    dom.waitForTabComplete(6500L, "accountscenter.meta.com")
-                    dom.interruptibleDelay(260L)
+                    dom.waitForTabComplete(8500L, "accountscenter.meta.com")
+                    dom.interruptibleDelay(300L)
                     val afterAssignUrl = controller.getUrl()
                     if (!AccountsCenterRoutes.isWrongAccountsCenterPageForTarget(afterAssignUrl, targetUrl) ||
                         hasTargetAccountsCenterControls(targetUrl)
@@ -861,7 +885,7 @@ class TabAutomationEngine(
                     }
                     if (isTwoFactorTarget) {
                         if (tryNavigateAccountsCenterTo2faViaUi()) {
-                            dom.waitForTabComplete(4500L, "accountscenter.meta.com")
+                            dom.waitForTabComplete(5500L, "accountscenter.meta.com")
                             val afterUi = controller.getUrl()
                             if (!AccountsCenterRoutes.isWrongAccountsCenterPageForTarget(afterUi, targetUrl) ||
                                 hasTargetAccountsCenterControls(targetUrl)
@@ -871,7 +895,7 @@ class TabAutomationEngine(
                         }
                     } else if (isContactTarget) {
                         if (tryNavigateAccountsCenterToContactPointsViaUi()) {
-                            dom.waitForTabComplete(4500L, "accountscenter.meta.com")
+                            dom.waitForTabComplete(5500L, "accountscenter.meta.com")
                             val afterUi = controller.getUrl()
                             if (!AccountsCenterRoutes.isWrongAccountsCenterPageForTarget(afterUi, targetUrl) ||
                                 hasTargetAccountsCenterControls(targetUrl)
@@ -886,7 +910,7 @@ class TabAutomationEngine(
             }
             recordLog("Tab still on \"$actualUrl\" — re-navigating to $targetUrl...")
             dom.navigateAssignUrl(targetUrl)
-            dom.waitForTabComplete(6000L, "accountscenter.meta.com")
+            dom.waitForTabComplete(8500L, "accountscenter.meta.com")
         }
         return controller.getUrl().ifBlank { targetUrl }
     }
@@ -938,13 +962,15 @@ class TabAutomationEngine(
 
             val curUrlLower = landing.optString("url").ifBlank { controller.getUrl() }.lowercase()
             val now = System.currentTimeMillis()
+            val loadingAc = controller.isLoadingUrlMatching("accountscenter.meta.com") ||
+                controller.isLoadingUrlMatching("auth.meta.com")
 
-            if (!AccountsCenterRoutes.isAccountsCenterOrMetaFlowUrl(curUrlLower) && now - lastNavRecoveryAt >= 1800L) {
+            if (!AccountsCenterRoutes.isAccountsCenterOrMetaFlowUrl(curUrlLower) && !loadingAc && now - lastNavRecoveryAt >= 5500L) {
                 lastNavRecoveryAt = now
                 recordLog("Tab still on \"$curUrlLower\" — navigating directly to $TWO_FACTOR_URL...")
                 ensureNavigatedToAccountsCenter(TWO_FACTOR_URL, "2FA settings")
                 clickedCard = false
-                dom.interruptibleDelay(200L)
+                dom.interruptibleDelay(240L)
                 continue
             }
 
@@ -957,7 +983,7 @@ class TabAutomationEngine(
                 !landing.optBoolean("hasAddMethodBtn") &&
                 !landing.optBoolean("onPasswordPrompt")
 
-            if (onWrongAccountsCenter && now - lastNavRecoveryAt >= 1500L) {
+            if (onWrongAccountsCenter && now - lastNavRecoveryAt >= 3500L) {
                 lastNavRecoveryAt = now
                 direct2faNavRetries++
                 recordLog("Landed on Accounts Center ($curUrlLower) instead of 2FA — navigating to $TWO_FACTOR_URL...")
@@ -1138,7 +1164,20 @@ class TabAutomationEngine(
         return false
     }
 
-    private suspend fun stepClickAddContact() {
+    private suspend fun isContactPhoneAlreadyListed(ctx: TabContext): Boolean {
+        if (ctx.contactPhoneAdded) return true
+        val digits = ctx.phone2faNational.ifBlank { ctx.phone2fa }.filter { it.isDigit() }
+        if (digits.length < 7) return false
+        val onPage = dom.hasPhoneOnPage(digits)
+        if (onPage) {
+            ctx.contactPhoneAdded = true
+            recordLog("Contact phone (${ctx.phone2fa}) already listed — proceeding to Authenticator 2FA!")
+        }
+        return onPage
+    }
+
+    private suspend fun stepClickAddContact(ctx: TabContext) {
+        if (isContactPhoneAlreadyListed(ctx)) return
         val sheetOrPhoneTargets = PHONE_SELECTORS + listOf(
             "Add mobile number", "Add a mobile number", "Mobile number", "Mobile Number",
             "Add email address", "Add email",
@@ -1152,6 +1191,7 @@ class TabAutomationEngine(
         )
         val matched = dom.waitForElement(targets, 14_000L)
             ?: throw IllegalStateException("Button not found: \"Add new contact info\"")
+        if (isContactPhoneAlreadyListed(ctx)) return
 
         for (clickTry in 0 until 4) {
             runCatching { dom.clickElement(listOf(matched) + targets, 2200L) }
@@ -1169,6 +1209,7 @@ class TabAutomationEngine(
     }
 
     private suspend fun stepClickAddMobile(ctx: TabContext) {
+        if (ctx.contactPhoneAdded || isContactPhoneAlreadyListed(ctx)) return
         if (dom.waitForElement(PHONE_SELECTORS, 220L, autoScroll = false) != null) return
 
         val addContactTargets = listOf("Add new contact info", "Add new contact", "Add a new contact", "Add Contact")
@@ -1208,6 +1249,7 @@ class TabAutomationEngine(
     }
 
     private suspend fun stepFillPhoneContact(ctx: TabContext) {
+        if (ctx.contactPhoneAdded || isContactPhoneAlreadyListed(ctx)) return
         val country = ctx.phone2faCountry
         val national = ctx.phone2faNational.ifBlank { ctx.phone2fa }
         if (national.isBlank()) throw IllegalStateException("No 2FA phone saved for Contact Points")
@@ -1217,6 +1259,7 @@ class TabAutomationEngine(
         var lastRecoveryAt = 0L
         while (System.currentTimeMillis() < findDeadline) {
             if (!isRunningFlag || runToken != ctx.token) throw IllegalStateException("Aborted")
+            if (isContactPhoneAlreadyListed(ctx)) return
             matchedTarget = dom.waitForElement(PHONE_SELECTORS, 180L, autoScroll = false)
             if (matchedTarget != null) break
 
@@ -1272,13 +1315,21 @@ class TabAutomationEngine(
         var retriedSave = false
         while (System.currentTimeMillis() < deadline) {
             if (!isRunningFlag || runToken != ctx.token) throw IllegalStateException("Aborted")
+            if (isContactPhoneAlreadyListed(ctx)) return
             val st = dom.getContactPhoneSubmitState(initialUrl)
             if (st.optBoolean("onConfirmScreen") || st.optBoolean("movedOff") || st.optBoolean("returnedToContactInfo")) {
+                ctx.contactPhoneAdded = true
                 recordLog("Contact Point phone saved.")
                 return
             }
             if (st.optBoolean("hasError")) {
-                throw IllegalStateException("Contact phone error: ${st.optString("errorText")}")
+                val errText = st.optString("errorText")
+                if (errText.contains("already", ignoreCase = true) || isContactPhoneAlreadyListed(ctx)) {
+                    ctx.contactPhoneAdded = true
+                    recordLog("Contact phone already associated — continuing to Authenticator 2FA.")
+                    return
+                }
+                throw IllegalStateException("Contact phone error: $errText")
             }
             if (!st.optBoolean("isLoading") && !retriedSave &&
                 System.currentTimeMillis() - lastClickAt >= 3000L &&
@@ -1315,6 +1366,12 @@ class TabAutomationEngine(
                 !landing.optBoolean("onPasswordPrompt")
 
             if (!AccountsCenterRoutes.isAccountsCenterOrMetaFlowUrl(curUrlLower) || onWrongAccountsCenter) {
+                if (controller.isLoadingUrlMatching("accountscenter.meta.com") ||
+                    controller.isLoadingUrlMatching("auth.meta.com")
+                ) {
+                    dom.interruptibleDelay(350L)
+                    continue
+                }
                 ensureNavigatedToAccountsCenter(TWO_FACTOR_URL, "Authenticator 2FA")
                 dom.interruptibleDelay(260L)
                 continue
@@ -1428,7 +1485,7 @@ class TabAutomationEngine(
         if (connectTargets.contains(combinedHit)) {
             val deviceSel = "input[placeholder*=\"name\" i], input[aria-label*=\"name\" i], input[name*=\"device\" i], input[type=\"text\"]"
             for (devTry in 0 until 3) {
-                runCatching { dom.fillInput(deviceSel, "Meta Auto Pro", maxAttempts = 3) }
+                runCatching { dom.fillInput(deviceSel, "ojantha", maxAttempts = 3) }
                 dom.interruptibleDelay(180L)
                 runCatching { dom.clickElement(listOf("Next", "Continue", "Get your code", "button[type=\"submit\"]"), 2000L) }
                 if (dom.waitForElement(codeTargets, if (devTry < 2) 2200L else 12_000L) != null) break
@@ -1617,8 +1674,11 @@ class TabAutomationEngine(
         )
 
         private val META_HOME_TARGETS = listOf(
-            "What can I do for you?", "Connect your apps to Meta AI",
-            "textarea[placeholder*=\"Ask Meta AI\" i]", "input[placeholder*=\"Ask Meta AI\" i]",
+            "Where should we start?",
+            "What can I do for you?",
+            "Connect your apps to Meta AI",
+            "textarea[placeholder*=\"Ask Meta AI\" i]",
+            "input[placeholder*=\"Ask Meta AI\" i]",
         )
     }
 }

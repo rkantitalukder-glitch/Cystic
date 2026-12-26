@@ -9,9 +9,39 @@
     return true;
   }
 
+  let cachedHasShadow = null;
+  let cachedShadowCheckedAt = 0;
+
+  function pageHasShadowRoots() {
+    const now = Date.now();
+    if (cachedHasShadow !== null && now - cachedShadowCheckedAt < 3500) {
+      return cachedHasShadow;
+    }
+    cachedShadowCheckedAt = now;
+    const all = document.querySelectorAll("*");
+    let found = false;
+    for (let i = 0; i < all.length; i++) {
+      if (all[i] && all[i].shadowRoot) {
+        found = true;
+        break;
+      }
+    }
+    cachedHasShadow = found;
+    return found;
+  }
+
   function queryDeep(sel) {
-    const out = [];
-    const visit = (root) => {
+    let base = [];
+    try {
+      base = Array.from(document.querySelectorAll(sel));
+    } catch {
+      return [];
+    }
+    if (!pageHasShadowRoots()) {
+      return base;
+    }
+    const out = base;
+    const visitShadow = (root) => {
       if (!root || typeof root.querySelectorAll !== "function") return;
       try {
         out.push(...Array.from(root.querySelectorAll(sel)));
@@ -20,10 +50,13 @@
       }
       const all = root.querySelectorAll("*");
       for (let i = 0; i < all.length; i++) {
-        if (all[i] && all[i].shadowRoot) visit(all[i].shadowRoot);
+        if (all[i] && all[i].shadowRoot) visitShadow(all[i].shadowRoot);
       }
     };
-    visit(document);
+    const allRoot = document.querySelectorAll("*");
+    for (let i = 0; i < allRoot.length; i++) {
+      if (allRoot[i] && allRoot[i].shadowRoot) visitShadow(allRoot[i].shadowRoot);
+    }
     return out;
   }
 
@@ -708,7 +741,10 @@
       const interactiveBtns = queryDeep('button, a, [role="button"], [role="link"], input[type="submit"]').filter(isVisible);
       const hasMetaLoginBtn = interactiveBtns.some((n) => ["log in","login","sign in","sign up"].includes(getLabel(n)));
       const hasAskMetaInput = queryDeep('textarea[placeholder*="Ask Meta AI" i], input[placeholder*="Ask Meta AI" i], [contenteditable="true"][aria-label*="Ask Meta AI" i], [role="textbox"][aria-label*="Ask Meta AI" i]').some(isVisible);
-      const hasMetaHomeText = bodyLower.includes("what can i do for you?") || bodyLower.includes("connect your apps to meta ai");
+      const hasMetaHomeText =
+        bodyLower.includes("what can i do for you?") ||
+        bodyLower.includes("where should we start?") ||
+        bodyLower.includes("connect your apps to meta ai");
 
       const selfiePhrases = ["upload a selfie","take a selfie","selfie upload","video selfie","upload a photo of yourself","upload your photo","upload photo","take a photo","verify your identity","add a photo of yourself"];
       const hasFileInput = queryDeep('input[type="file"]').length > 0;
@@ -947,11 +983,20 @@
         url: curUrl,
         urlChanged,
         hasTelInput, onConfirmScreen, returnedToContactInfo,
-        movedOff: onConfirmScreen || (!hasTelInput && returnedToContactInfo && urlChanged),
+        movedOff: onConfirmScreen || (!hasTelInput && returnedToContactInfo),
         hasEnabledNextBtn,
         hasError: Boolean(hasTelInput && err), errorText: err,
         isLoading: document.readyState !== "complete" || queryDeep('[role="progressbar"], [aria-busy="true"]').some(isVisible),
       };
+    },
+
+    hasPhoneOnPage(digits) {
+      const target = String(digits || "").replace(/\D+/g, "");
+      if (target.length < 7) return false;
+      const tail = target.slice(-8);
+      const raw = (document.body && document.body.innerText) || "";
+      const bodyDigits = raw.replace(/\D+/g, "");
+      return bodyDigits.includes(target) || (tail.length >= 8 && bodyDigits.includes(tail));
     },
 
     selectFirstUncheckedAccountCheckbox() {
@@ -998,6 +1043,7 @@
     selectPhoneCountry(cfg) {
       const code = String(cfg.code || "").toUpperCase();
       const name = String(cfg.name || "").toLowerCase();
+      const dial = String(cfg.dialCode || "").trim();
       const matches = (raw) => {
         const t = String(raw || "").replace(/\s+/g, " ").trim().toLowerCase();
         if (code === "CA") return t.includes("canada");
@@ -1016,10 +1062,77 @@
           if (setter) setter.call(sel, m.value); else sel.value = m.value;
           sel.dispatchEvent(new Event("input", { bubbles: true }));
           sel.dispatchEvent(new Event("change", { bubbles: true }));
-          return { hasPicker: true, selected: true };
+          return { hasPicker: true, selected: true, mode: "native" };
         }
       }
+
+      // Meta Accounts Center custom country row: "<Country Name> (+XXX)   Change"
+      const bodyText = ((document.body && document.body.innerText) || "").replace(/\s+/g, " ");
+      const countryLineMatch = bodyText.match(/(?:united states|canada|bangladesh|japan|[a-z][a-z\s]{2,30})\s*\(\+\d{1,4}\)/i);
+      if (countryLineMatch) {
+        const curLabel = countryLineMatch[0];
+        if (matches(curLabel)) {
+          return { hasPicker: true, selected: true, alreadySelected: true, current: curLabel, mode: "custom" };
+        }
+      }
+
+      const changeBtns = queryDeep('button, a, [role="button"], [role="link"], span, div').filter((el) => {
+        if (!isVisible(el) || !isEnabled(el)) return false;
+        const l = getLabel(el);
+        return l === "change" || l === "change country" || l === "change country code";
+      });
+      if (changeBtns.length > 0) {
+        const btn = changeBtns.find((el) => el.tagName === "BUTTON" || el.tagName === "A" || el.getAttribute("role") === "button") || changeBtns[0];
+        dispatchFullClick(btn);
+        return { hasPicker: true, selected: false, openedPicker: true, mode: "custom", dial };
+      }
+
       return { hasPicker: false, selected: false };
+    },
+
+    pickCountryInModal(cfg) {
+      const code = String(cfg.code || "").toUpperCase();
+      const name = String(cfg.name || "").toLowerCase();
+      const searchTerm = String(cfg.searchTerm || cfg.name || "").trim();
+      const matches = (raw) => {
+        const t = String(raw || "").replace(/\s+/g, " ").trim().toLowerCase();
+        if (code === "CA") return t.includes("canada");
+        if (code === "US") return !t.includes("minor outlying") && !t.includes("virgin islands") && (t.includes("united states") || /\busa\b/.test(t));
+        if (code === "JP") return t.includes("japan") || t.includes("+81");
+        if (code === "BD") return t.includes("bangladesh") || t.includes("+880");
+        return t.includes(name);
+      };
+
+      const dialog = document.querySelector('[role="dialog"], [aria-modal="true"]') || document.body;
+      const rows = Array.from(dialog.querySelectorAll('label, [role="radio"], [role="option"], [role="button"], button, li, div[tabindex="0"]'))
+        .filter((el) => isVisible(el) && isEnabled(el));
+      const matchedRow = rows.find((el) => {
+        const l = getLabel(el);
+        return l.length <= 60 && matches(l) && /\+\d{1,4}|united states|canada|bangladesh|japan/i.test(l);
+      }) || rows.find((el) => {
+        const l = getLabel(el);
+        return l.length <= 45 && matches(l);
+      });
+
+      if (matchedRow) {
+        dispatchFullClick(matchedRow);
+        const saveBtn = Array.from(dialog.querySelectorAll('button, [role="button"]'))
+          .find((b) => isVisible(b) && isEnabled(b) && /^(save|done|confirm|select|ok)$/.test(getLabel(b)));
+        if (saveBtn) {
+          dispatchFullClick(saveBtn);
+        }
+        return { ok: true, selected: true, label: getLabel(matchedRow) };
+      }
+
+      // If not immediately visible, type into modal search box so React filters the country list
+      const searchInp = Array.from(dialog.querySelectorAll('input[type="search"], input[type="text"], input[placeholder*="search" i], input[aria-label*="search" i]'))
+        .find((el) => isVisible(el) && !el.disabled);
+      if (searchInp && searchTerm && String(searchInp.value || "").toLowerCase() !== searchTerm.toLowerCase()) {
+        dispatchReactValue(searchInp, searchTerm, false);
+        return { ok: false, typedSearch: true };
+      }
+
+      return { ok: false, selected: false };
     },
 
     clickDeleteEmailConfirm(allowPre) {

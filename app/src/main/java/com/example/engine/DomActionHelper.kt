@@ -107,7 +107,7 @@ class DomActionHelper(
         val start = System.currentTimeMillis()
         val deadline = start + timeoutMs
         val hostNeedle = expectedHost.lowercase()
-        val hostCutoff = start + minOf(timeoutMs, 2500L)
+        val hostCutoff = start + minOf(timeoutMs, 7000L)
         var netReloads = 0
 
         while (System.currentTimeMillis() < deadline) {
@@ -424,6 +424,9 @@ class DomActionHelper(
         controller.evalJsonObject("window.__MetaAutoDom && window.__MetaAutoDom.detectRateLimitOrBlock()")
             ?: JSONObject()
 
+    suspend fun hasPhoneOnPage(digits: String): Boolean =
+        controller.evalBoolean("Boolean(window.__MetaAutoDom && window.__MetaAutoDom.hasPhoneOnPage(${quote(digits)}))")
+
     suspend fun selectPhoneCountry(country: Country2Fa): Boolean {
         val cfg = JSONObject().apply {
             put("code", country.code)
@@ -432,7 +435,27 @@ class DomActionHelper(
             put("searchTerm", country.searchTerm)
         }
         val res = controller.evalJsonObject("window.__MetaAutoDom && window.__MetaAutoDom.selectPhoneCountry($cfg)")
-        return res?.optBoolean("hasPicker", false) == true
+        if (res == null) return false
+        if (res.optBoolean("selected", false)) return true
+        if (res.optBoolean("openedPicker", false)) {
+            interruptibleDelay(320L)
+            for (attempt in 0 until 6) {
+                if (isAborted()) return false
+                val pickRes = controller.evalJsonObject(
+                    "window.__MetaAutoDom && window.__MetaAutoDom.pickCountryInModal($cfg)"
+                )
+                if (pickRes?.optBoolean("selected", false) == true) {
+                    interruptibleDelay(280L)
+                    return true
+                }
+                interruptibleDelay(if (pickRes?.optBoolean("typedSearch", false) == true) 360L else 220L)
+            }
+            // Close modal if still open so phone input stays reachable
+            runCatching { clickElement(listOf("Close", "Cancel", "Back", "button[aria-label*=\"Close\" i]"), 900L) }
+            interruptibleDelay(180L)
+            return false
+        }
+        return res.optBoolean("hasPicker", false)
     }
 
     suspend fun clickDeleteEmailConfirm(allowPre: Boolean = true): JSONObject =

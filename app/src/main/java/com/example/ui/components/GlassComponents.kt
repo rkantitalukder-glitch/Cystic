@@ -301,16 +301,21 @@ fun NeonGradientButton(
     testTag: String = "neon_gradient_button",
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val infinite = rememberInfiniteTransition(label = "btnGlow")
-    val pulse by infinite.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 0.9f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1600, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "btnPulse",
-    )
+    val pulse = if (isRunning && enabled) {
+        val infinite = rememberInfiniteTransition(label = "btnGlow")
+        val anim by infinite.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 0.85f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(2200, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "btnPulse",
+        )
+        anim
+    } else {
+        0.55f
+    }
 
     val startColor by animateColorAsState(
         targetValue = if (isRunning) NeonCrimson else NeonPurple,
@@ -430,16 +435,21 @@ fun GlowingStatusPill(
     isPulsing: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val infinite = rememberInfiniteTransition(label = "statusPulse")
-    val dotAlpha by infinite.animateFloat(
-        initialValue = if (isPulsing) 0.35f else 1f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(900, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "statusDotAlpha",
-    )
+    val dotAlpha = if (isPulsing) {
+        val infinite = rememberInfiniteTransition(label = "statusPulse")
+        val anim by infinite.animateFloat(
+            initialValue = 0.4f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1100, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "statusDotAlpha",
+        )
+        anim
+    } else {
+        1f
+    }
 
     val shape = CircleShape
     Row(

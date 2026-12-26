@@ -69,8 +69,18 @@ class IsolatedWebViewController(
         private set
 
     @Volatile
+    var committedUrl: String = ""
+        private set
+
+    @Volatile
     var isLoading: Boolean = false
         private set
+
+    @Volatile
+    private var lastReportedProgress: Int = -1
+
+    @Volatile
+    private var lastReportedLoading: Boolean = false
 
     private var defaultSystemUa: String = ""
 
@@ -80,6 +90,15 @@ class IsolatedWebViewController(
 
     @Volatile
     private var lastContentReady: Boolean = false
+
+    private fun emitProgress(progress: Int, loading: Boolean, force: Boolean = false) {
+        if (!force && loading == lastReportedLoading && kotlin.math.abs(progress - lastReportedProgress) < 10 && progress != 0 && progress != 100) {
+            return
+        }
+        lastReportedProgress = progress
+        lastReportedLoading = loading
+        onProgressChanged(progress, loading)
+    }
 
     private fun setContentReady(ready: Boolean) {
         if (lastContentReady != ready) {
@@ -108,6 +127,7 @@ class IsolatedWebViewController(
                 }
             }
 
+            setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
             setBackgroundColor(Color.parseColor("#0F131C"))
             isVerticalScrollBarEnabled = false
             isHorizontalScrollBarEnabled = false
@@ -151,14 +171,16 @@ class IsolatedWebViewController(
                         hasNavigatedOnce = true
                     }
                     currentUrl = u
+                    committedUrl = u
                     isLoading = true
                     onUrlChanged(u)
-                    onProgressChanged(10, true)
+                    emitProgress(10, true, force = true)
                 }
 
                 override fun onPageCommitVisible(view: WebView?, url: String?) {
                     super.onPageCommitVisible(view, url)
                     if (!url.isNullOrBlank() && url != "about:blank") {
+                        committedUrl = url
                         setContentReady(true)
                         injectHelpersIfNotChallenge(view)
                     }
@@ -169,10 +191,11 @@ class IsolatedWebViewController(
                     val u = url.orEmpty()
                     if (u.isBlank() || u == "about:blank") return
                     currentUrl = u
+                    committedUrl = u
                     isLoading = false
                     setContentReady(true)
                     onUrlChanged(u)
-                    onProgressChanged(100, false)
+                    emitProgress(100, false, force = true)
                     flushCookies()
                     injectHelpersIfNotChallenge(view)
                 }
@@ -254,7 +277,7 @@ class IsolatedWebViewController(
                     if (u.isBlank() || u == "about:blank") return
                     val loading = newProgress in 1..99
                     isLoading = loading
-                    onProgressChanged(newProgress, loading)
+                    emitProgress(newProgress, loading)
                     if (newProgress >= 45 && !lastContentReady) {
                         probeVisibleContent(view)
                     }
@@ -293,15 +316,19 @@ class IsolatedWebViewController(
         webView?.settings?.let { applyUserAgent(it, desktop) }
     }
 
-    suspend fun loadUrl(url: String) = withContext(Dispatchers.Main) {
+    suspend fun loadUrl(url: String, stopCurrentFirst: Boolean = true) = withContext(Dispatchers.Main) {
         val wv = getOrCreateWebView()
         if (url.startsWith("http")) {
             hasNavigatedOnce = true
         }
         setContentReady(false)
         currentUrl = url
+        isLoading = true
         onUrlChanged(url)
-        onProgressChanged(5, true)
+        emitProgress(5, true, force = true)
+        if (stopCurrentFirst) {
+            runCatching { wv.stopLoading() }
+        }
         wv.loadUrl(url)
     }
 
@@ -314,7 +341,12 @@ class IsolatedWebViewController(
     }
 
     suspend fun getUrl(): String = withContext(Dispatchers.Main) {
-        webView?.url?.also { currentUrl = it } ?: currentUrl
+        webView?.url?.also { committedUrl = it } ?: committedUrl
+    }
+
+    fun isLoadingUrlMatching(hostFragment: String): Boolean {
+        val needle = hostFragment.lowercase()
+        return isLoading && currentUrl.lowercase().contains(needle)
     }
 
     fun flushCookies() {

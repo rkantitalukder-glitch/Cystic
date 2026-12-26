@@ -39,9 +39,10 @@ class ScaledWebViewHost(context: Context) : FrameLayout(context) {
     }
 
     fun attachWebView(webView: WebView, compact: Boolean, alpha: Float = 1f) {
-        compactMode = compact
-        webView.clearFocus()
-        if (webView.parent !== this) {
+        val parentChanged = webView.parent !== this
+        val modeChanged = compactMode != compact
+        if (parentChanged) {
+            webView.clearFocus()
             (webView.parent as? ViewGroup)?.removeView(webView)
             removeAllViews()
             addView(
@@ -52,8 +53,12 @@ class ScaledWebViewHost(context: Context) : FrameLayout(context) {
         if (webView.alpha != alpha) {
             webView.alpha = alpha
         }
-        applyChildTransform()
-        requestLayout()
+        if (modeChanged) {
+            compactMode = compact
+        } else if (parentChanged) {
+            applyChildTransform()
+            requestLayout()
+        }
     }
 
     private fun computeScale(containerWidthPx: Int): Float {
