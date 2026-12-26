@@ -54,11 +54,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -126,6 +129,16 @@ fun BrowserScreen(
     val anyRunning = tabStates.any { it.isRunning }
     val anyError = tabStates.any { it.status == TabRunStatus.Error }
     val anyCooldown = tabStates.any { it.status == TabRunStatus.Cooldown }
+
+    // Defer WebView creation past the very first frame and stagger T1–T4 so startup
+    // stays 60fps and avoids SurfaceSyncGroup timeouts & Chromium cache dir races.
+    var mountedTabs by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        for (count in 1..4) {
+            delay(if (count == 1) 200L else 180L)
+            mountedTabs = count
+        }
+    }
 
     val (globalLabel, globalColor, globalPulse) = when {
         anyRunning -> Triple("RUNNING", NeonEmerald, true)
@@ -261,6 +274,7 @@ fun BrowserScreen(
                         controller = controllers[0],
                         accent = tabAccentColor(0),
                         isZoomedOut = zoomedTabIndex == 0,
+                        allowWebViewMount = mountedTabs >= 1 || tabStates[0].isRunning,
                         onToggleRun = { onToggleTab(0) },
                         onWipe = { onWipeTab(0) },
                         onZoom = { onZoomTab(0) },
@@ -273,6 +287,7 @@ fun BrowserScreen(
                         controller = controllers[1],
                         accent = tabAccentColor(1),
                         isZoomedOut = zoomedTabIndex == 1,
+                        allowWebViewMount = mountedTabs >= 2 || tabStates[1].isRunning,
                         onToggleRun = { onToggleTab(1) },
                         onWipe = { onWipeTab(1) },
                         onZoom = { onZoomTab(1) },
@@ -292,6 +307,7 @@ fun BrowserScreen(
                         controller = controllers[2],
                         accent = tabAccentColor(2),
                         isZoomedOut = zoomedTabIndex == 2,
+                        allowWebViewMount = mountedTabs >= 3 || tabStates[2].isRunning,
                         onToggleRun = { onToggleTab(2) },
                         onWipe = { onWipeTab(2) },
                         onZoom = { onZoomTab(2) },
@@ -304,6 +320,7 @@ fun BrowserScreen(
                         controller = controllers[3],
                         accent = tabAccentColor(3),
                         isZoomedOut = zoomedTabIndex == 3,
+                        allowWebViewMount = mountedTabs >= 4 || tabStates[3].isRunning,
                         onToggleRun = { onToggleTab(3) },
                         onWipe = { onWipeTab(3) },
                         onZoom = { onZoomTab(3) },
@@ -539,6 +556,7 @@ private fun TabGridCard(
     controller: IsolatedWebViewController,
     accent: Color,
     isZoomedOut: Boolean,
+    allowWebViewMount: Boolean,
     onToggleRun: () -> Unit,
     onWipe: () -> Unit,
     onZoom: () -> Unit,
@@ -662,7 +680,7 @@ private fun TabGridCard(
                     .background(DeepSpaceBg),
                 contentAlignment = Alignment.Center,
             ) {
-                if (!isZoomedOut) {
+                if (!isZoomedOut && allowWebViewMount) {
                     AndroidView(
                         factory = {
                             controller.getOrCreateWebView().also { wv ->
@@ -678,7 +696,7 @@ private fun TabGridCard(
                         },
                         modifier = Modifier.fillMaxSize(),
                     )
-                } else {
+                } else if (isZoomedOut) {
                     Text(
                         text = "${tabState.label} open in Zoom",
                         style = MaterialTheme.typography.labelMedium,
