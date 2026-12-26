@@ -387,7 +387,7 @@ class TabAutomationEngine(
             "click_next_2fa" -> stepNext2fa()
             "open_contact_points" -> stepOpenContactPoints()
             "click_add_contact" -> stepClickAddContact()
-            "click_add_mobile" -> stepClickAddMobile()
+            "click_add_mobile" -> stepClickAddMobile(ctx)
             "fill_phone_contact" -> stepFillPhoneContact(ctx)
             "open_2fa_auth_url" -> stepOpen2faAuthUrl()
             "setup_2fa_authenticator" -> stepSetup2faAuthenticator(ctx)
@@ -769,43 +769,247 @@ class TabAutomationEngine(
         recordLog("Meta AI Home verified!")
     }
 
+    private suspend fun hasTargetAccountsCenterControls(targetUrl: String): Boolean {
+        val t = targetUrl.lowercase()
+        if (t.contains("two_factor")) {
+            val landing = dom.get2faLandingState()
+            return landing.optBoolean("hasSmsOption") ||
+                landing.optBoolean("hasAuthAppOption") ||
+                landing.optBoolean("hasGetStartedBtn") ||
+                landing.optBoolean("hasAddMethodBtn") ||
+                landing.optBoolean("onPasswordPrompt")
+        }
+        if (t.contains("contact_points")) {
+            val hit = dom.waitForElement(
+                listOf("Add new contact info", "Add new contact", "Add Contact", "Add mobile number", "input[type=\"password\"]"),
+                timeoutMs = 220L,
+                autoScroll = false,
+            )
+            return hit != null
+        }
+        return true
+    }
+
+    private suspend fun tryNavigateAccountsCenterTo2faViaUi(): Boolean {
+        val twoFaLink = dom.waitForElement(listOf("Two-factor authentication", "Two factor authentication"), 280L, autoScroll = false)
+        if (twoFaLink != null) {
+            runCatching { dom.clickElement(listOf(twoFaLink, "Two-factor authentication"), 1600L) }
+            dom.interruptibleDelay(250L)
+            return true
+        }
+        val pwSecLink = dom.waitForElement(listOf("Password and security"), 280L, autoScroll = false)
+        if (pwSecLink != null) {
+            runCatching { dom.clickElement(listOf(pwSecLink, "Password and security"), 1600L) }
+            dom.interruptibleDelay(320L)
+            val twoFaAfter = dom.waitForElement(listOf("Two-factor authentication", "Two factor authentication"), 2000L, autoScroll = false)
+            if (twoFaAfter != null) {
+                runCatching { dom.clickElement(listOf(twoFaAfter, "Two-factor authentication"), 1600L) }
+                dom.interruptibleDelay(250L)
+                return true
+            }
+        }
+        return false
+    }
+
+    private suspend fun tryNavigateAccountsCenterToContactPointsViaUi(): Boolean {
+        val contactLink = dom.waitForElement(listOf("Contact info", "Contact points", "Personal details"), 280L, autoScroll = false)
+        if (contactLink != null) {
+            runCatching { dom.clickElement(listOf(contactLink), 1600L) }
+            dom.interruptibleDelay(320L)
+            val innerContact = dom.waitForElement(listOf("Contact info", "Add new contact info"), 1800L, autoScroll = false)
+            if (innerContact != null && innerContact.equals("Contact info", ignoreCase = true)) {
+                runCatching { dom.clickElement(listOf(innerContact), 1600L) }
+                dom.interruptibleDelay(260L)
+            }
+            return true
+        }
+        return false
+    }
+
+    private suspend fun ensureNavigatedToAccountsCenter(targetUrl: String, label: String): String {
+        val isTwoFactorTarget = targetUrl.lowercase().contains("two_factor")
+        val isContactTarget = targetUrl.lowercase().contains("contact_points")
+
+        for (navAttempt in 0 until 3) {
+            controller.loadUrl(targetUrl)
+            dom.waitForTabComplete(9000L, "accountscenter.meta.com")
+            dom.interruptibleDelay(260L)
+
+            val actualUrl = controller.getUrl()
+            if (AccountsCenterRoutes.isAccountsCenterOrMetaFlowUrl(actualUrl)) {
+                if (AccountsCenterRoutes.isMetaQuestUrl(actualUrl)) {
+                    recordLog("Meta Quest intercepted on $label — forcing $targetUrl...")
+                    continue
+                }
+                if (AccountsCenterRoutes.isWrongAccountsCenterPageForTarget(actualUrl, targetUrl)) {
+                    dom.interruptibleDelay(350L)
+                    val settledUrl = controller.getUrl()
+                    if (!AccountsCenterRoutes.isWrongAccountsCenterPageForTarget(settledUrl, targetUrl) ||
+                        hasTargetAccountsCenterControls(targetUrl)
+                    ) {
+                        return settledUrl
+                    }
+                    recordLog("Landed on Accounts Center ($settledUrl) instead of $label — forcing $targetUrl...")
+                    dom.navigateAssignUrl(targetUrl)
+                    dom.waitForTabComplete(6500L, "accountscenter.meta.com")
+                    dom.interruptibleDelay(260L)
+                    val afterAssignUrl = controller.getUrl()
+                    if (!AccountsCenterRoutes.isWrongAccountsCenterPageForTarget(afterAssignUrl, targetUrl) ||
+                        hasTargetAccountsCenterControls(targetUrl)
+                    ) {
+                        return afterAssignUrl
+                    }
+                    if (isTwoFactorTarget) {
+                        if (tryNavigateAccountsCenterTo2faViaUi()) {
+                            dom.waitForTabComplete(4500L, "accountscenter.meta.com")
+                            val afterUi = controller.getUrl()
+                            if (!AccountsCenterRoutes.isWrongAccountsCenterPageForTarget(afterUi, targetUrl) ||
+                                hasTargetAccountsCenterControls(targetUrl)
+                            ) {
+                                return afterUi
+                            }
+                        }
+                    } else if (isContactTarget) {
+                        if (tryNavigateAccountsCenterToContactPointsViaUi()) {
+                            dom.waitForTabComplete(4500L, "accountscenter.meta.com")
+                            val afterUi = controller.getUrl()
+                            if (!AccountsCenterRoutes.isWrongAccountsCenterPageForTarget(afterUi, targetUrl) ||
+                                hasTargetAccountsCenterControls(targetUrl)
+                            ) {
+                                return afterUi
+                            }
+                        }
+                    }
+                    continue
+                }
+                return actualUrl
+            }
+            recordLog("Tab still on \"$actualUrl\" — re-navigating to $targetUrl...")
+            dom.navigateAssignUrl(targetUrl)
+            dom.waitForTabComplete(6000L, "accountscenter.meta.com")
+        }
+        return controller.getUrl().ifBlank { targetUrl }
+    }
+
     private suspend fun stepOpen2faUrl() {
         recordLog("Opening $TWO_FACTOR_URL ...")
-        controller.loadUrl(TWO_FACTOR_URL)
-        dom.waitForTabComplete(8000L, "accountscenter.meta.com")
+        var landedUrl = ensureNavigatedToAccountsCenter(TWO_FACTOR_URL, "2FA settings")
+        val mState = dom.getMuseVerificationState()
+        if (mState.optBoolean("onMetaQuest")) {
+            recordLog("Re-opening 2FA URL after Quest redirect...")
+            landedUrl = ensureNavigatedToAccountsCenter(TWO_FACTOR_URL, "2FA settings")
+        } else if (mState.optBoolean("onWelcomeMuse") || mState.optBoolean("onEnterPasswordInstead") || mState.optBoolean("onPasswordLogin")) {
+            if (mState.optBoolean("onWelcomeMuse")) dom.clickWelcomeMuseProfile()
+            if (mState.optBoolean("onPasswordLogin")) {
+                dom.fillPasswordReactSafe(passwordProvider(), 2500L)
+                runCatching { dom.clickElement(listOf("Log in", "Continue", "Next"), 2000L) }
+            }
+            dom.interruptibleDelay(400L)
+            if (!AccountsCenterRoutes.isTwoFactorUrl(controller.getUrl())) {
+                landedUrl = ensureNavigatedToAccountsCenter(TWO_FACTOR_URL, "2FA settings")
+            }
+        }
+        recordLog("Loaded 2FA settings ($landedUrl).")
     }
 
     private suspend fun stepClickGetStarted(ctx: TabContext) {
-        val deadline = System.currentTimeMillis() + 16_000L
+        val deadline = System.currentTimeMillis() + 26_000L
+        var lastActionAt = 0L
+        var lastNavRecoveryAt = 0L
         var clickedCard = false
+        var direct2faNavRetries = 0
+
         while (System.currentTimeMillis() < deadline) {
             if (!isRunningFlag || runToken != ctx.token) throw IllegalStateException("Aborted")
             val landing = dom.get2faLandingState()
-            if (landing.optBoolean("hasSmsOption")) return
-            if (landing.optBoolean("onPasswordPrompt")) {
-                dom.fillPasswordReactSafe(ctx.password, 2200L)
-                runCatching { dom.clickElement(listOf("Continue", "Next", "Submit", "Log in"), 1600L) }
+            if (landing.optBoolean("hasSmsOption")) {
+                recordLog("2FA method selection screen ready (SMS option visible).")
+                return
+            }
+            val smsHit = dom.waitForElement(
+                listOf("Text message (SMS) or WhatsApp", "SMS or WhatsApp", "Text message (SMS)", "SMS"),
+                timeoutMs = 150L,
+                autoScroll = false,
+            )
+            if (smsHit != null) {
+                recordLog("2FA method selection ready (\"$smsHit\").")
+                return
+            }
+
+            val curUrlLower = landing.optString("url").ifBlank { controller.getUrl() }.lowercase()
+            val now = System.currentTimeMillis()
+
+            if (!AccountsCenterRoutes.isAccountsCenterOrMetaFlowUrl(curUrlLower) && now - lastNavRecoveryAt >= 1800L) {
+                lastNavRecoveryAt = now
+                recordLog("Tab still on \"$curUrlLower\" — navigating directly to $TWO_FACTOR_URL...")
+                ensureNavigatedToAccountsCenter(TWO_FACTOR_URL, "2FA settings")
+                clickedCard = false
+                dom.interruptibleDelay(200L)
+                continue
+            }
+
+            val onWrongAccountsCenter = curUrlLower.contains("accountscenter.meta.com") &&
+                !curUrlLower.contains("two_factor") &&
+                !landing.optBoolean("isLoading") &&
+                !landing.optBoolean("hasSmsOption") &&
+                !landing.optBoolean("hasAuthAppOption") &&
+                !landing.optBoolean("hasGetStartedBtn") &&
+                !landing.optBoolean("hasAddMethodBtn") &&
+                !landing.optBoolean("onPasswordPrompt")
+
+            if (onWrongAccountsCenter && now - lastNavRecoveryAt >= 1500L) {
+                lastNavRecoveryAt = now
+                direct2faNavRetries++
+                recordLog("Landed on Accounts Center ($curUrlLower) instead of 2FA — navigating to $TWO_FACTOR_URL...")
+                ensureNavigatedToAccountsCenter(TWO_FACTOR_URL, "2FA settings")
+                val afterWrong = controller.getUrl().lowercase()
+                if (afterWrong.contains("accountscenter.meta.com") && !afterWrong.contains("two_factor") && direct2faNavRetries >= 2) {
+                    tryNavigateAccountsCenterTo2faViaUi()
+                }
+                clickedCard = false
+                dom.interruptibleDelay(220L)
+                continue
+            }
+
+            if (landing.optBoolean("onPasswordPrompt") && now - lastActionAt >= 450L) {
+                lastActionAt = now
+                dom.fillPasswordReactSafe(ctx.password, 2600L)
+                dom.interruptibleDelay(180L)
+                runCatching { dom.clickElement(listOf("Continue", "Next", "Submit", "Log in", "button[type=\"submit\"]"), 1800L) }
+                recordLog("Submitted Accounts Center password confirmation.")
                 dom.interruptibleDelay(350L)
                 continue
             }
-            if (landing.optBoolean("hasGetStartedBtn")) {
-                runCatching { dom.clickElement(listOf("Get started", "Set up two-factor authentication"), 1600L) }
+            if (landing.optBoolean("hasGetStartedBtn") && now - lastActionAt >= 400L) {
+                lastActionAt = now
+                runCatching { dom.clickElement(listOf("Get started", "Set up two-factor authentication"), 1800L) }
+                recordLog("Clicked \"Get started\" on 2FA page.")
                 dom.interruptibleDelay(350L)
                 continue
             }
-            if (landing.optBoolean("hasAddMethodBtn")) {
-                runCatching { dom.clickElement(listOf("Add another method", "Add method"), 1600L) }
+            if (landing.optBoolean("hasAddMethodBtn") && now - lastActionAt >= 400L) {
+                lastActionAt = now
+                runCatching { dom.clickElement(listOf("Add another method", "Add method"), 1800L) }
+                recordLog("Clicked \"Add another method\" on 2FA page.")
                 dom.interruptibleDelay(350L)
                 continue
             }
-            if (landing.optBoolean("onAccountPicker") && !clickedCard) {
+            if (landing.optBoolean("onAccountPicker") && !clickedCard && now - lastActionAt >= 400L) {
                 val res = dom.clickAccountsCenterAccountCard(ctx.displayName, ctx.username)
-                if (res.optBoolean("ok")) clickedCard = true
+                if (res.optBoolean("ok")) {
+                    clickedCard = true
+                    lastActionAt = now
+                    recordLog("Selected Meta account on 2FA page (\"${res.optString("label")}\").")
+                    dom.interruptibleDelay(380L)
+                    continue
+                }
+            }
+            if (landing.optBoolean("hasContinueBtn") && now - lastActionAt >= 550L) {
+                lastActionAt = now
+                runCatching { dom.clickElement(listOf("Continue", "Next"), 1600L) }
+                recordLog("Clicked \"Continue\" on 2FA landing screen.")
                 dom.interruptibleDelay(350L)
                 continue
-            }
-            if (landing.optBoolean("hasContinueBtn")) {
-                runCatching { dom.clickElement(listOf("Continue", "Next"), 1400L) }
             }
             dom.interruptibleDelay(250L)
         }
@@ -813,23 +1017,33 @@ class TabAutomationEngine(
     }
 
     private suspend fun stepClickSmsWhatsapp() {
-        val targets = listOf("Text message (SMS) or WhatsApp", "SMS or WhatsApp", "Text message (SMS)", "SMS")
-        val hit = dom.waitForElement(targets, 11_000L)
+        val targets = listOf("Text message (SMS) or WhatsApp", "SMS or WhatsApp", "Text message (SMS)", "Text message or WhatsApp", "SMS")
+        val hit = dom.waitForElement(targets, 14_000L)
             ?: throw IllegalStateException("Option not found: SMS or WhatsApp")
         dom.clickElement(listOf(hit))
+        dom.interruptibleDelay(180L)
         recordLog("Selected \"$hit\".")
     }
 
     private suspend fun stepClickContinue2fa(ctx: TabContext) {
-        if (dom.waitForElement(PHONE_SELECTORS, 200L) != null) return
+        if (dom.waitForElement(PHONE_SELECTORS, 250L, autoScroll = false) != null) return
+        dom.waitForElement(listOf("Continue", "Next", "button[type=\"submit\"]"), 12_000L)
+            ?: throw IllegalStateException("\"Continue\" button not found on 2FA method screen")
         dom.clickElement(listOf("Continue", "Next", "button[type=\"submit\"]"))
-        val deadline = System.currentTimeMillis() + 11_000L
+        val deadline = System.currentTimeMillis() + 14_000L
+        var handledPwPrompt = false
         while (System.currentTimeMillis() < deadline) {
-            if (dom.waitForElement(PHONE_SELECTORS, 150L) != null) return
-            if (dom.fillPasswordReactSafe(ctx.password, 150L)) {
-                runCatching { dom.clickElement(listOf("Continue", "Next", "Submit"), 1500L) }
+            if (!isRunningFlag || runToken != ctx.token) throw IllegalStateException("Aborted")
+            if (dom.waitForElement(PHONE_SELECTORS, 180L, autoScroll = false) != null) {
+                recordLog("2FA phone number screen loaded.")
+                return
             }
-            dom.interruptibleDelay(120L)
+            if (!handledPwPrompt && dom.fillPasswordReactSafe(ctx.password, 180L)) {
+                handledPwPrompt = true
+                runCatching { dom.clickElement(listOf("Continue", "Next", "Submit", "button[type=\"submit\"]"), 1600L) }
+                recordLog("Confirmed password after 2FA method selection.")
+            }
+            dom.interruptibleDelay(180L)
         }
         throw IllegalStateException("Phone number entry screen did not load")
     }
@@ -838,7 +1052,7 @@ class TabAutomationEngine(
         val country = countryProvider()
         ctx.country = country
         val national = ctx.phone2faNational.ifBlank { PhoneAndIdentityGenerator.generatePhoneNumberForCountry(country) }
-        val sel = dom.waitForElement(PHONE_SELECTORS, 11_000L)
+        val sel = dom.waitForElement(PHONE_SELECTORS, 14_000L)
             ?: throw IllegalStateException("2FA phone input field not found")
         val hasPicker = runCatching { dom.selectPhoneCountry(country) }.getOrDefault(false)
         val phoneToFill = when {
@@ -853,141 +1067,480 @@ class TabAutomationEngine(
         _state.update { it.copy(phone2fa = canonical) }
 
         dom.fillInput(sel, phoneToFill, matchDigitsOnly = country != Country2Fa.BD)
-        dom.clickElement(listOf("Next", "Continue", "button[type=\"submit\"]"))
-        dom.waitForElement(listOf("Enter confirmation code", "Confirmation code", "Enter the 6-digit code", "We sent a code", "Continue", "Done"), 8000L)
+        dom.interruptibleDelay(180L)
         recordLog("Entered 2FA phone (${country.code}): $canonical")
+
+        val initialUrl = controller.getUrl()
+        val nextTargets = listOf("Next", "Continue", "button[type=\"submit\"]")
+        dom.waitForElement(nextTargets, 12_000L)
+            ?: throw IllegalStateException("\"Next\" / \"Continue\" button not found on 2FA phone screen")
+        dom.clickElement(nextTargets)
+
+        val confirmTargets = listOf(
+            "Enter confirmation code", "Enter the 6-digit code", "Enter the code",
+            "Confirmation code", "Check your messages", "We sent a code",
+            "input[autocomplete=\"one-time-code\"]", "input[name*=\"code\" i]",
+        )
+        val deadline = System.currentTimeMillis() + 14_000L
+        while (System.currentTimeMillis() < deadline) {
+            if (!isRunningFlag || runToken != ctx.token) throw IllegalStateException("Aborted")
+            if (dom.waitForElement(confirmTargets, 150L, autoScroll = false) != null) return
+            val subState = dom.getContactPhoneSubmitState(initialUrl)
+            if (subState.optBoolean("onConfirmScreen") ||
+                (!subState.optBoolean("hasTelInput") && !subState.optBoolean("isLoading") && subState.optBoolean("urlChanged"))
+            ) {
+                return
+            }
+            if (subState.optBoolean("hasError")) {
+                throw IllegalStateException("2FA phone error: ${subState.optString("errorText")}")
+            }
+            dom.interruptibleDelay(180L)
+        }
+        throw IllegalStateException("2FA confirmation screen did not appear after clicking Next")
     }
 
     private suspend fun stepNext2fa() {
-        val hit = dom.waitForElement(listOf("Continue", "Next", "Done"), 400L)
-        if (hit != null) runCatching { dom.clickElement(listOf(hit)) }
+        dom.interruptibleDelay(180L)
+        val hit = dom.waitForElement(listOf("Continue", "Next", "Done"), 450L, autoScroll = false)
+        if (hit != null) {
+            runCatching { dom.clickElement(listOf(hit)) }
+            dom.interruptibleDelay(200L)
+            recordLog("Confirmed 2FA SMS screen (\"$hit\").")
+        }
     }
 
     private suspend fun stepOpenContactPoints() {
-        controller.loadUrl(CONTACT_POINTS_URL)
-        dom.waitForTabComplete(8000L, "accountscenter.meta.com")
+        recordLog("Opening $CONTACT_POINTS_URL ...")
+        val landedUrl = ensureNavigatedToAccountsCenter(CONTACT_POINTS_URL, "Contact Points")
+        recordLog("Loaded Contact Points ($landedUrl).")
+    }
+
+    private suspend fun resolveContactMobileIntermediates(ctx: TabContext): Boolean {
+        if (dom.fillPasswordReactSafe(ctx.password, 160L)) {
+            runCatching { dom.clickElement(listOf("Continue", "Next", "Submit", "button[type=\"submit\"]"), 1600L) }
+            recordLog("Confirmed password during Add mobile number flow.")
+            dom.interruptibleDelay(320L)
+            return true
+        }
+        val chooseAcct = dom.waitForElement(
+            listOf("[role=\"checkbox\"]", "input[type=\"checkbox\"]", "Choose accounts", "Select accounts"),
+            timeoutMs = 140L,
+            autoScroll = false,
+        )
+        if (chooseAcct != null) {
+            dom.selectFirstUncheckedAccountCheckbox()
+            dom.interruptibleDelay(150L)
+            runCatching { dom.clickElement(listOf("Next", "Continue", "button[type=\"submit\"]"), 1500L) }
+            recordLog("Selected account checkbox for Contact Point.")
+            dom.interruptibleDelay(320L)
+            return true
+        }
+        return false
     }
 
     private suspend fun stepClickAddContact() {
-        val targets = listOf("Add new contact info", "Add new contact", "Add Contact", "Add mobile number", "Add number")
-        val hit = dom.waitForElement(targets, 11_000L)
-            ?: throw IllegalStateException("Add new contact info button not found")
-        dom.clickElement(listOf(hit) + targets)
-        dom.waitForElement(PHONE_SELECTORS + listOf("Add mobile number", "Mobile number"), 8000L)
+        val sheetOrPhoneTargets = PHONE_SELECTORS + listOf(
+            "Add mobile number", "Add a mobile number", "Mobile number", "Mobile Number",
+            "Add email address", "Add email",
+        )
+        if (dom.waitForElement(sheetOrPhoneTargets, 220L, autoScroll = false) != null) return
+
+        val targets = listOf(
+            "Add new contact info", "Add new contact", "Add a new contact",
+            "Add Contact", "Add contact", "Add number", "Add a number",
+            "Add mobile number", "Add phone number", "Add phone number or email",
+        )
+        val matched = dom.waitForElement(targets, 14_000L)
+            ?: throw IllegalStateException("Button not found: \"Add new contact info\"")
+
+        for (clickTry in 0 until 4) {
+            runCatching { dom.clickElement(listOf(matched) + targets, 2200L) }
+            val appeared = dom.waitForElement(
+                sheetOrPhoneTargets,
+                if (clickTry < 3) 1400L else 10_000L,
+            )
+            if (appeared != null) {
+                recordLog("Clicked \"$matched\".")
+                return
+            }
+            dom.interruptibleDelay(220L)
+        }
+        throw IllegalStateException("\"Add mobile number\" option did not appear after clicking Add new contact info")
     }
 
-    private suspend fun stepClickAddMobile() {
-        if (dom.waitForElement(PHONE_SELECTORS, 200L) != null) return
-        val targets = listOf("Add mobile number", "Add a mobile number", "Mobile Number", "Add number", "Add phone number")
-        val hit = dom.waitForElement(targets, 11_000L)
-            ?: throw IllegalStateException("Add mobile number option not found")
-        dom.clickElement(listOf(hit) + targets)
-        dom.waitForElement(PHONE_SELECTORS, 10_000L)
+    private suspend fun stepClickAddMobile(ctx: TabContext) {
+        if (dom.waitForElement(PHONE_SELECTORS, 220L, autoScroll = false) != null) return
+
+        val addContactTargets = listOf("Add new contact info", "Add new contact", "Add a new contact", "Add Contact")
+        val mobileTargets = listOf(
+            "Add mobile number", "Add a mobile number", "Mobile Number", "Mobile number",
+            "Add number", "Add a number", "Add phone number", "Add phone",
+        )
+
+        for (clickTry in 0 until 5) {
+            if (!isRunningFlag || runToken != ctx.token) throw IllegalStateException("Aborted")
+            if (dom.waitForElement(PHONE_SELECTORS, 180L, autoScroll = false) != null) return
+
+            var mobOpt = dom.waitForElement(mobileTargets, 550L, autoScroll = false)
+            if (mobOpt == null) {
+                val addHit = dom.waitForElement(addContactTargets, 1100L)
+                if (addHit != null) {
+                    runCatching { dom.clickElement(listOf(addHit) + addContactTargets, 1800L) }
+                    dom.interruptibleDelay(320L)
+                }
+                mobOpt = dom.waitForElement(mobileTargets, 12_000L)
+                    ?: throw IllegalStateException("Option not found: \"Add mobile number\"")
+            }
+
+            runCatching { dom.clickElement(listOf(mobOpt) + mobileTargets, 2000L) }
+            val appeared = dom.waitForElement(
+                PHONE_SELECTORS + listOf("Enter mobile number", "Enter a mobile number"),
+                if (clickTry < 4) 1400L else 10_000L,
+            )
+            if (appeared != null && dom.waitForElement(PHONE_SELECTORS, 800L, autoScroll = false) != null) {
+                recordLog("Selected \"$mobOpt\".")
+                return
+            }
+            resolveContactMobileIntermediates(ctx)
+            dom.interruptibleDelay(220L)
+        }
+        throw IllegalStateException("Mobile number input screen did not appear")
     }
 
     private suspend fun stepFillPhoneContact(ctx: TabContext) {
         val country = ctx.phone2faCountry
         val national = ctx.phone2faNational.ifBlank { ctx.phone2fa }
         if (national.isBlank()) throw IllegalStateException("No 2FA phone saved for Contact Points")
-        val sel = dom.waitForElement(PHONE_SELECTORS, 11_000L)
-            ?: throw IllegalStateException("Contact Point phone input not found")
+
+        val findDeadline = System.currentTimeMillis() + 16_000L
+        var matchedTarget: String? = null
+        var lastRecoveryAt = 0L
+        while (System.currentTimeMillis() < findDeadline) {
+            if (!isRunningFlag || runToken != ctx.token) throw IllegalStateException("Aborted")
+            matchedTarget = dom.waitForElement(PHONE_SELECTORS, 180L, autoScroll = false)
+            if (matchedTarget != null) break
+
+            val now = System.currentTimeMillis()
+            if (now - lastRecoveryAt >= 500L) {
+                lastRecoveryAt = now
+                val mobOpt = dom.waitForElement(listOf("Add mobile number", "Add a mobile number", "Mobile Number", "Mobile number", "Add number"), 160L, autoScroll = false)
+                if (mobOpt != null) {
+                    runCatching { dom.clickElement(listOf(mobOpt, "Add mobile number"), 1600L) }
+                    dom.interruptibleDelay(320L)
+                    continue
+                }
+                val addOpt = dom.waitForElement(listOf("Add new contact info", "Add new contact", "Add Contact"), 160L, autoScroll = false)
+                if (addOpt != null) {
+                    runCatching { dom.clickElement(listOf(addOpt, "Add new contact info"), 1600L) }
+                    dom.interruptibleDelay(320L)
+                    continue
+                }
+                if (resolveContactMobileIntermediates(ctx)) continue
+                val curUrl = controller.getUrl()
+                if (AccountsCenterRoutes.isWrongAccountsCenterPageForTarget(curUrl, CONTACT_POINTS_URL)) {
+                    ensureNavigatedToAccountsCenter(CONTACT_POINTS_URL, "Contact Points")
+                    dom.interruptibleDelay(320L)
+                    continue
+                }
+            }
+            dom.interruptibleDelay(200L)
+        }
+        val sel = matchedTarget ?: throw IllegalStateException("Contact Point phone input not found")
+
         val hasPicker = runCatching { dom.selectPhoneCountry(country) }.getOrDefault(false)
         val fillVal = if (country == Country2Fa.BD || hasPicker) national else "${country.dialCode}$national"
-        dom.fillInput(sel, fillVal, matchDigitsOnly = country != Country2Fa.BD)
-        dom.clickElement(listOf("Next", "Save", "Continue", "button[type=\"submit\"]"))
-        val deadline = System.currentTimeMillis() + 18_000L
+        val combinedSel = PHONE_SELECTORS.joinToString(", ")
+
+        val filled = runCatching {
+            dom.fillInput("$sel, $combinedSel", fillVal, matchDigitsOnly = country != Country2Fa.BD)
+        }.isSuccess
+        if (!filled) {
+            val okNear = dom.fillInputNearLabel("Enter mobile number", "$combinedSel, input[type=\"text\"]", fillVal)
+            if (!okNear) throw IllegalStateException("Could not fill Contact Point phone input")
+        }
+        dom.interruptibleDelay(220L)
+
+        val initialUrl = controller.getUrl()
+        val saveTargets = listOf("Next", "Save", "Continue", "button[type=\"submit\"]")
+        dom.waitForElement(saveTargets, 12_000L)
+            ?: throw IllegalStateException("\"Next\" / \"Save\" button not found on Contact Point phone screen")
+        dom.clickElement(saveTargets)
+        recordLog("Submitted Contact Point phone (${country.code}): $fillVal")
+
+        val deadline = System.currentTimeMillis() + 20_000L
+        var lastClickAt = System.currentTimeMillis()
+        var retriedSave = false
         while (System.currentTimeMillis() < deadline) {
-            val st = dom.getContactPhoneSubmitState()
-            if (st.optBoolean("onConfirmScreen") || st.optBoolean("movedOff")) {
+            if (!isRunningFlag || runToken != ctx.token) throw IllegalStateException("Aborted")
+            val st = dom.getContactPhoneSubmitState(initialUrl)
+            if (st.optBoolean("onConfirmScreen") || st.optBoolean("movedOff") || st.optBoolean("returnedToContactInfo")) {
                 recordLog("Contact Point phone saved.")
                 return
             }
-            if (st.optBoolean("hasError")) throw IllegalStateException("Contact phone error: ${st.optString("errorText")}")
-            dom.interruptibleDelay(200L)
+            if (st.optBoolean("hasError")) {
+                throw IllegalStateException("Contact phone error: ${st.optString("errorText")}")
+            }
+            if (!st.optBoolean("isLoading") && !retriedSave &&
+                System.currentTimeMillis() - lastClickAt >= 3000L &&
+                st.optBoolean("hasTelInput") && st.optBoolean("hasEnabledNextBtn")
+            ) {
+                retriedSave = true
+                lastClickAt = System.currentTimeMillis()
+                runCatching { dom.clickElement(saveTargets, 1600L) }
+            }
+            dom.interruptibleDelay(220L)
         }
+        throw IllegalStateException("Timed out waiting for Contact Point phone save confirmation")
     }
 
     private suspend fun stepOpen2faAuthUrl() {
-        controller.loadUrl(TWO_FACTOR_URL)
-        dom.waitForTabComplete(8000L, "accountscenter.meta.com")
+        recordLog("Re-opening $TWO_FACTOR_URL for Authenticator App setup...")
+        ensureNavigatedToAccountsCenter(TWO_FACTOR_URL, "Authenticator 2FA")
     }
 
     private suspend fun stepSetup2faAuthenticator(ctx: TabContext) {
-        val authTargets = listOf("Authentication app", "Authenticator app", "Google Authenticator")
-        val authOption = dom.waitForElement(authTargets, 11_000L)
-            ?: throw IllegalStateException("Authentication app option not found")
-        dom.clickElement(listOf(authOption) + authTargets)
+        val authTargets = listOf("Authentication app", "Authenticator app", "Authentication App", "Google Authenticator")
+
+        // Ensure we reach the 2FA method selection screen even if Accounts Center redirects to Home
+        for (navTry in 0 until 8) {
+            if (!isRunningFlag || runToken != ctx.token) throw IllegalStateException("Aborted")
+            val curUrlLower = controller.getUrl().lowercase()
+            val landing = dom.get2faLandingState()
+            val onWrongAccountsCenter = curUrlLower.contains("accountscenter.meta.com") &&
+                !curUrlLower.contains("two_factor") &&
+                !landing.optBoolean("isLoading") &&
+                !landing.optBoolean("hasAuthAppOption") &&
+                !landing.optBoolean("hasGetStartedBtn") &&
+                !landing.optBoolean("hasAddMethodBtn") &&
+                !landing.optBoolean("onPasswordPrompt")
+
+            if (!AccountsCenterRoutes.isAccountsCenterOrMetaFlowUrl(curUrlLower) || onWrongAccountsCenter) {
+                ensureNavigatedToAccountsCenter(TWO_FACTOR_URL, "Authenticator 2FA")
+                dom.interruptibleDelay(260L)
+                continue
+            }
+            if (landing.optBoolean("hasAuthAppOption") || dom.waitForElement(authTargets, 220L, autoScroll = false) != null) {
+                break
+            }
+            if (landing.optBoolean("onPasswordPrompt")) {
+                dom.fillPasswordReactSafe(ctx.password, 2500L)
+                dom.interruptibleDelay(180L)
+                runCatching { dom.clickElement(listOf("Continue", "Next", "Submit", "button[type=\"submit\"]"), 1800L) }
+                dom.interruptibleDelay(380L)
+                continue
+            }
+            if (landing.optBoolean("hasAddMethodBtn")) {
+                runCatching { dom.clickElement(listOf("Add another method", "Add method"), 1800L) }
+                dom.interruptibleDelay(350L)
+                continue
+            }
+            if (landing.optBoolean("hasGetStartedBtn")) {
+                runCatching { dom.clickElement(listOf("Get started"), 1800L) }
+                dom.interruptibleDelay(350L)
+                continue
+            }
+            if (landing.optBoolean("onAccountPicker")) {
+                val card = dom.clickAccountsCenterAccountCard(ctx.displayName, ctx.username)
+                if (card.optBoolean("ok")) {
+                    dom.interruptibleDelay(400L)
+                    continue
+                }
+            }
+            val gateway = dom.waitForElement(listOf("Add another method", "Add method", "Get started", "Continue"), 450L, autoScroll = false)
+            if (gateway != null) {
+                runCatching { dom.clickElement(listOf(gateway), 1500L) }
+            }
+            dom.interruptibleDelay(300L)
+        }
 
         var secretKey = ""
-        val keyDeadline = System.currentTimeMillis() + 12_000L
-        while (System.currentTimeMillis() < keyDeadline) {
+        for (copyAttempt in 0 until 3) {
             if (!isRunningFlag || runToken != ctx.token) throw IllegalStateException("Aborted")
-            val setupSt = dom.get2faSetupScreenState()
-            if (!setupSt.optBoolean("isKeyLoading")) {
+            val authOption = dom.waitForElement(authTargets, 14_000L)
+                ?: throw IllegalStateException("Authentication app option not found")
+            runCatching { dom.clickElement(listOf(authOption) + authTargets, 2000L) }
+            dom.interruptibleDelay(280L)
+
+            val preState = dom.get2faSetupScreenState()
+            if (!preState.optBoolean("onInstructionsScreen")) {
+                val cont = dom.waitForElement(listOf("Continue", "Next"), 600L, autoScroll = false)
+                if (cont != null) {
+                    runCatching { dom.clickElement(listOf("Continue", "Next"), 1500L) }
+                    dom.interruptibleDelay(380L)
+                }
+            }
+
+            val keyDeadline = System.currentTimeMillis() + 14_000L
+            var nonLoadingMissStart = 0L
+            while (System.currentTimeMillis() < keyDeadline) {
+                if (!isRunningFlag || runToken != ctx.token) throw IllegalStateException("Aborted")
+                val setupSt = dom.get2faSetupScreenState()
+                if (setupSt.optBoolean("hasError")) break
+                if (setupSt.optBoolean("isKeyLoading") && !setupSt.optBoolean("hasCopyKeyBtn")) {
+                    nonLoadingMissStart = 0L
+                    dom.interruptibleDelay(260L)
+                    continue
+                }
                 val extracted = dom.extract2faSecretKey()
                 if (!extracted.isNullOrBlank()) {
                     secretKey = extracted
                     break
                 }
+                if (nonLoadingMissStart == 0L) nonLoadingMissStart = System.currentTimeMillis()
+                else if (System.currentTimeMillis() - nonLoadingMissStart >= 1800L) break
+                dom.interruptibleDelay(250L)
             }
-            dom.interruptibleDelay(250L)
+            if (secretKey.isNotBlank()) break
+
+            recordLog("2FA key copy attempt ${copyAttempt + 1}/3 failed — retrying...")
+            val backBtn = dom.waitForElement(listOf("Back", "button[aria-label*=\"Back\" i]", "[role=\"button\"][aria-label*=\"Back\" i]"), 800L)
+            if (backBtn != null) {
+                runCatching { dom.clickElement(listOf(backBtn), 1500L) }
+            } else {
+                ensureNavigatedToAccountsCenter(TWO_FACTOR_URL, "Authenticator 2FA")
+            }
+            dom.interruptibleDelay(300L)
         }
+
         if (secretKey.isBlank()) throw IllegalStateException("Failed to extract 2FA Secret Key")
         ctx.twoFaKey = secretKey
         _state.update { it.copy(twoFaKey = secretKey) }
         recordLog("Extracted 2FA Secret Key (${secretKey.take(6)}...).")
 
-        val nextOrSetup = dom.waitForElement(listOf("Enter code", "Setup", "Next", "Continue"), 2500L)
-        if (nextOrSetup != null) runCatching { dom.clickElement(listOf(nextOrSetup)) }
+        val nextOrSetup = dom.waitForElement(listOf("Enter code", "Setup", "Set up", "Next", "Continue"), 2500L)
+        if (nextOrSetup != null) {
+            runCatching { dom.clickElement(listOf("Enter code", "Setup", "Set up", "Next", "Continue"), 1800L) }
+            dom.interruptibleDelay(260L)
+        }
 
-        val deviceCheck = dom.waitForElement(listOf("Connect device", "Name this device", "input[name*=\"device\" i]"), 1200L)
-        if (deviceCheck != null) {
-            runCatching {
-                dom.fillInput("input[type=\"text\"]", "META AUTO PRO")
-                dom.clickElement(listOf("Next", "Continue", "Get your code"))
+        val connectTargets = listOf(
+            "Connect device", "Name this device", "Name your device", "Device name",
+            "input[name*=\"device\" i]", "input[placeholder*=\"device\" i]",
+        )
+        val codeTargets = listOf(
+            "Get your code", "Enter the 6-digit code", "Enter confirmation code",
+            "input[autocomplete=\"one-time-code\"]", "input[name*=\"code\" i]",
+            "input[maxlength=\"6\"]", "input[maxlength=\"1\"]", "input[inputmode=\"numeric\"]",
+        )
+        val combinedHit = dom.waitForElement(connectTargets + codeTargets, 14_000L)
+            ?: throw IllegalStateException("\"Connect device\" or 6-digit OTP screen did not appear")
+
+        if (connectTargets.contains(combinedHit)) {
+            val deviceSel = "input[placeholder*=\"name\" i], input[aria-label*=\"name\" i], input[name*=\"device\" i], input[type=\"text\"]"
+            for (devTry in 0 until 3) {
+                runCatching { dom.fillInput(deviceSel, "Meta Auto Pro", maxAttempts = 3) }
+                dom.interruptibleDelay(180L)
+                runCatching { dom.clickElement(listOf("Next", "Continue", "Get your code", "button[type=\"submit\"]"), 2000L) }
+                if (dom.waitForElement(codeTargets, if (devTry < 2) 2200L else 12_000L) != null) break
             }
+        }
+
+        val codeInputSel = listOf(
+            "input[autocomplete=\"one-time-code\"]", "input[name*=\"code\" i]",
+            "input[placeholder*=\"code\" i]", "input[maxlength=\"6\"]",
+            "input[maxlength=\"1\"]", "input[inputmode=\"numeric\"]",
+        )
+        if (dom.waitForElement(codeInputSel, 220L, autoScroll = false) == null) {
+            runCatching { dom.clickElement(listOf("Get your code", "Next", "Continue"), 1800L) }
+            dom.waitForElement(codeInputSel, 12_000L)
+                ?: throw IllegalStateException("6-digit Authenticator OTP input field did not appear")
         }
 
         val otpCode = TotpHelper.generateTotpCode(secretKey)
         recordLog("Generated 6-digit TOTP OTP: $otpCode")
         dom.fillOtpCode(otpCode)
+        dom.interruptibleDelay(180L)
         dom.clickElement(listOf("Next", "Continue", "Confirm", "Verify", "button[type=\"submit\"]"))
-        dom.waitForElement(listOf("Your two-factor authentication has been set up", "Two-factor authentication is on", "Done"), 12_000L)
-        val doneBtn = dom.waitForElement(listOf("Done", "Finish", "Close", "OK"), 3000L)
-        if (doneBtn != null) runCatching { dom.clickElement(listOf(doneBtn)) }
+        val doneReady = dom.waitForElement(
+            listOf("Your two-factor authentication has been set up", "Two-factor authentication is on", "two-factor authentication has been set up", "Done"),
+            16_000L,
+        ) ?: throw IllegalStateException("Authenticator 2FA setup confirmation did not appear")
+        recordLog("Authenticator setup confirmed (\"$doneReady\").")
+        val doneBtn = dom.waitForElement(listOf("Done", "Finish", "Close", "OK"), 3500L)
+        if (doneBtn != null) runCatching { dom.clickElement(listOf("Done", "Finish", "Close", "OK")) }
         recordLog("Authenticator 2FA enabled!")
     }
 
     private suspend fun stepOpenContactPointsDelete() {
-        controller.loadUrl(CONTACT_POINTS_URL)
-        dom.waitForTabComplete(8000L, "accountscenter.meta.com")
+        recordLog("Opening $CONTACT_POINTS_URL to delete email...")
+        ensureNavigatedToAccountsCenter(CONTACT_POINTS_URL, "Contact Points delete")
     }
 
     private suspend fun stepDeleteContactEmail(ctx: TabContext) {
         val emails = listOf(ctx.email, ctx.initialGmail).filter { it.isNotBlank() }
-        val successTargets = listOf("Email address deleted", "Email deleted", "Removed email address", "Email address removed")
-        if (dom.waitForElement(successTargets, 250L) != null) return
+        val successTargets = listOf(
+            "Email address deleted", "Email deleted", "Removed email address",
+            "Email address removed", "Your email address has been deleted",
+        )
+        val modalTargets = listOf("Delete email address?", "You'll no longer be able to use this email address")
 
-        val row = dom.waitForElement(emails + listOf("button[aria-label*=\"@\" i]", "a[href*=\"email\" i]", "@"), 11_000L)
-            ?: throw IllegalStateException("Email entry not found on Contact Points")
-        dom.clickElement(emails + listOf(row))
-        dom.interruptibleDelay(250L)
-        dom.clickDeleteEmailConfirm(allowPre = true)
+        if (dom.waitForElement(successTargets, 220L, autoScroll = false) != null) return
 
-        val deadline = System.currentTimeMillis() + 16_000L
+        var alreadyInModal = dom.waitForElement(modalTargets, 180L, autoScroll = false) != null
+        if (!alreadyInModal) {
+            val emailTargets = emails + listOf("button[aria-label*=\"@\" i]", "[role=\"button\"][aria-label*=\"@\" i]", "a[href*=\"email\" i]", "@")
+            val row = dom.waitForElement(emailTargets, 14_000L)
+            if (row == null) {
+                if (dom.waitForElement(successTargets, 300L, autoScroll = false) != null) return
+                alreadyInModal = dom.waitForElement(modalTargets, 180L, autoScroll = false) != null
+                if (!alreadyInModal) throw IllegalStateException("Email entry not found on Contact Points")
+            } else {
+                dom.clickElement(emails + listOf(row))
+                dom.interruptibleDelay(280L)
+                if (dom.waitForElement(modalTargets, 260L, autoScroll = false) == null) {
+                    val deleteTargets = listOf("Delete email", "Delete Email", "Delete email address", "Remove email", "Remove", "Delete")
+                    val deleteBtn = dom.waitForElement(deleteTargets, 12_000L)
+                        ?: throw IllegalStateException("\"Delete Email\" / \"Remove\" button not found")
+                    val preRes = dom.clickDeleteEmailConfirm(allowPre = true)
+                    if (!preRes.optBoolean("clicked")) {
+                        runCatching { dom.clickElement(listOf(deleteBtn) + deleteTargets) }
+                    }
+                    dom.interruptibleDelay(280L)
+                }
+            }
+        }
+
+        val deadline = System.currentTimeMillis() + 18_000L
+        var lastActionAt = 0L
+        var submittedDelete = false
         while (System.currentTimeMillis() < deadline) {
             if (!isRunningFlag || runToken != ctx.token) throw IllegalStateException("Aborted")
-            if (dom.waitForElement(successTargets, 200L) != null) {
-                recordLog("Deleted contact email!")
+            val hit = dom.waitForElement(successTargets, 180L, autoScroll = false)
+            if (hit != null) {
+                recordLog("Deleted contact email (\"$hit\")!")
                 return
             }
-            if (dom.fillPasswordReactSafe(ctx.password, 200L)) {
-                runCatching { dom.clickElement(listOf("Continue", "Confirm", "Delete", "Remove", "Submit"), 1800L) }
-            } else {
-                dom.clickDeleteEmailConfirm(allowPre = true)
+            val now = System.currentTimeMillis()
+            if (now - lastActionAt >= 400L) {
+                if (dom.waitForElement(listOf("input[type=\"password\"]"), 140L, autoScroll = false) != null &&
+                    dom.fillPasswordReactSafe(ctx.password, 350L)
+                ) {
+                    lastActionAt = now
+                    submittedDelete = true
+                    runCatching { dom.clickElement(listOf("Continue", "Confirm", "Delete", "Remove", "Submit", "button[type=\"submit\"]"), 2200L) }
+                    dom.interruptibleDelay(320L)
+                    continue
+                }
+                val confirmRes = dom.clickDeleteEmailConfirm(allowPre = true)
+                if (confirmRes.optBoolean("clicked")) {
+                    lastActionAt = now
+                    submittedDelete = true
+                    recordLog("Clicked \"${confirmRes.optString("label")}\" to confirm email deletion.")
+                    dom.interruptibleDelay(320L)
+                    continue
+                }
             }
-            dom.interruptibleDelay(250L)
+            if (submittedDelete && dom.waitForElement(modalTargets, 120L, autoScroll = false) == null) {
+                val stillHasEmail = emails.isNotEmpty() && dom.waitForElement(emails, 140L, autoScroll = false) != null
+                val backOnAc = dom.waitForElement(listOf("Meta Security Checkup", "Add new contact info", "Add new contact"), 140L, autoScroll = false) != null
+                if (backOnAc && !stillHasEmail) {
+                    recordLog("Deleted email confirmed on Accounts Center!")
+                    return
+                }
+            }
+            dom.interruptibleDelay(220L)
         }
+        throw IllegalStateException("Timed out waiting for \"Email address deleted\" confirmation")
     }
 
     private suspend fun stepSaveCredentials(ctx: TabContext) {

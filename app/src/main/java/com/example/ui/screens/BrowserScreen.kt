@@ -1,7 +1,5 @@
 package com.example.ui.screens
 
-import android.view.ViewGroup
-import android.webkit.WebView
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -92,6 +90,7 @@ import com.example.ui.components.GlassCard
 import com.example.ui.components.GlossyIconBadge
 import com.example.ui.components.GlowingStatusPill
 import com.example.ui.components.NeonGradientButton
+import com.example.ui.components.ScaledWebViewHost
 import com.example.ui.components.iosPressScale
 import com.example.ui.components.tabAccentColor
 import com.example.ui.theme.DeepSpaceBg
@@ -695,18 +694,22 @@ private fun TabGridCard(
 
                 if (!isZoomedOut && allowWebViewMount) {
                     AndroidView(
-                        factory = {
-                            controller.getOrCreateWebView().also { wv ->
-                                wv.clearFocus()
-                                (wv.parent as? ViewGroup)?.removeView(wv)
-                                wv.alpha = if (showLiveWebView) 1f else 0f
+                        factory = { ctx ->
+                            ScaledWebViewHost(ctx).also { host ->
+                                host.attachWebView(
+                                    webView = controller.getOrCreateWebView(),
+                                    compact = true,
+                                    alpha = if (showLiveWebView) 1f else 0f,
+                                )
                             }
                         },
-                        update = { wv ->
-                            val targetAlpha = if (showLiveWebView) 1f else 0f
-                            if (wv.alpha != targetAlpha) {
-                                wv.alpha = targetAlpha
-                            }
+                        update = { host ->
+                            val wv = controller.getOrCreateWebView()
+                            host.attachWebView(
+                                webView = wv,
+                                compact = true,
+                                alpha = if (showLiveWebView) 1f else 0f,
+                            )
                         },
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -908,14 +911,19 @@ private fun ZoomedTabOverlay(
             )
         }
 
-        // Fullscreen live WebView
+        // Fullscreen live WebView at crisp 1:1 native scale
         AndroidView(
-            factory = {
-                controller.getOrCreateWebView().also { wv ->
-                    wv.clearFocus()
-                    (wv.parent as? ViewGroup)?.removeView(wv)
-                    wv.alpha = 1f
+            factory = { ctx ->
+                ScaledWebViewHost(ctx).also { host ->
+                    val wv = controller.getOrCreateWebView()
+                    ScaledWebViewHost.resetScaleForFullscreen(wv)
+                    host.attachWebView(webView = wv, compact = false, alpha = 1f)
                 }
+            },
+            update = { host ->
+                val wv = controller.getOrCreateWebView()
+                ScaledWebViewHost.resetScaleForFullscreen(wv)
+                host.attachWebView(webView = wv, compact = false, alpha = 1f)
             },
             modifier = Modifier
                 .fillMaxWidth()

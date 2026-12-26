@@ -927,23 +927,58 @@
       return { ok: false, key: "" };
     },
 
-    getContactPhoneSubmitState() {
+    getContactPhoneSubmitState(initialUrl) {
+      const curUrl = window.location.href || "";
+      const curLower = curUrl.toLowerCase();
+      const initLower = String(initialUrl || "").toLowerCase();
+      const urlChanged = Boolean(initLower && curLower && curLower !== initLower);
       const bodyLower = ((document.body && document.body.innerText) || "").replace(/\s+/g, " ").toLowerCase();
       const telInputs = queryDeep('input[type="tel"], input[name*="phone" i], input[name*="mobile" i], input[autocomplete="tel"], input[inputmode="tel"], input[inputmode="numeric"]').filter(isVisible);
       const hasTelInput = telInputs.length > 0;
       const otpInputs = queryDeep('input[autocomplete="one-time-code"], input[name*="code" i]').filter(isVisible);
       const onConfirmScreen = !hasTelInput && (/enter confirmation code|confirmation code|confirm your mobile|we sent a code|phone number added|mobile number added/.test(bodyLower) || otpInputs.length > 0);
-      const returnedToContactInfo = !hasTelInput && /contact info|add new contact info|meta account/.test(bodyLower);
+      // Do NOT match generic "meta account" on Accounts Center Home; require contact_points page signals!
+      const returnedToContactInfo = !hasTelInput &&
+        (curLower.includes("contact_points") || /add new contact info|manage your contact info/.test(bodyLower)) &&
+        /contact info|add new contact info|manage your contact info|mobile number added|phone number added/.test(bodyLower);
       const err = ["enter a valid","invalid phone","invalid mobile","invalid number","already in use","try again","unable to","something went wrong"].find((p) => bodyLower.includes(p)) || "";
       const hasEnabledNextBtn = queryDeep('button, [role="button"], input[type="submit"]').filter(isVisible).some((b) => isEnabled(b) && /next|continue|save/.test(getLabel(b)));
       return {
-        url: window.location.href || "",
+        url: curUrl,
+        urlChanged,
         hasTelInput, onConfirmScreen, returnedToContactInfo,
-        movedOff: onConfirmScreen || (!hasTelInput && returnedToContactInfo),
+        movedOff: onConfirmScreen || (!hasTelInput && returnedToContactInfo && urlChanged),
         hasEnabledNextBtn,
         hasError: Boolean(hasTelInput && err), errorText: err,
         isLoading: document.readyState !== "complete" || queryDeep('[role="progressbar"], [aria-busy="true"]').some(isVisible),
       };
+    },
+
+    selectFirstUncheckedAccountCheckbox() {
+      const boxes = queryDeep('[role="checkbox"], input[type="checkbox"]').filter(isVisible);
+      for (const b of boxes) {
+        const isChecked = b.checked === true || b.getAttribute("aria-checked") === "true";
+        if (!isChecked) {
+          dispatchFullClick(b);
+          return true;
+        }
+      }
+      return false;
+    },
+
+    fillInputNearLabel(labelText, selector, val, useExec = false) {
+      const needle = String(labelText || "").replace(/\s+/g, " ").trim().toLowerCase();
+      const labels = queryDeep("label, h1, h2, h3, h4, p, span, div").filter((n) => isVisible(n) && getLabel(n).includes(needle));
+      const inputs = queryDeep(selector).filter((el) => isVisible(el) && !el.disabled && !el.readOnly);
+      if (!inputs.length) return { ok: false, error: "Input not found near label: " + labelText };
+      let best = inputs[0];
+      if (labels.length > 0) {
+        const lr = labels[0].getBoundingClientRect();
+        inputs.sort((a, b) => Math.abs(a.getBoundingClientRect().top - lr.bottom) - Math.abs(b.getBoundingClientRect().top - lr.bottom));
+        best = inputs[0];
+      }
+      dispatchReactValue(best, val, useExec);
+      return { ok: true, value: String(best.value || "") };
     },
 
     detectRateLimitOrBlock() {

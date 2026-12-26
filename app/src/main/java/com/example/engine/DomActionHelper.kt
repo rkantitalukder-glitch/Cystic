@@ -399,9 +399,26 @@ class DomActionHelper(
         return if (res?.optBoolean("ok") == true && key.isNotBlank()) key else null
     }
 
-    suspend fun getContactPhoneSubmitState(): JSONObject =
-        controller.evalJsonObject("window.__MetaAutoDom && window.__MetaAutoDom.getContactPhoneSubmitState()")
+    suspend fun getContactPhoneSubmitState(initialUrl: String = ""): JSONObject =
+        controller.evalJsonObject("window.__MetaAutoDom && window.__MetaAutoDom.getContactPhoneSubmitState(${quote(initialUrl)})")
             ?: JSONObject().put("isLoading", true)
+
+    suspend fun selectFirstUncheckedAccountCheckbox(): Boolean =
+        controller.evalBoolean("Boolean(window.__MetaAutoDom && window.__MetaAutoDom.selectFirstUncheckedAccountCheckbox())")
+
+    suspend fun fillInputNearLabel(labelText: String, selector: String, value: String, useExec: Boolean = false): Boolean {
+        val res = controller.evalJsonObject(
+            "window.__MetaAutoDom && window.__MetaAutoDom.fillInputNearLabel(${quote(labelText)}, ${quote(selector)}, ${quote(value)}, $useExec)"
+        )
+        return res?.optBoolean("ok", false) == true
+    }
+
+    suspend fun navigateAssignUrl(url: String) {
+        controller.evalRaw(
+            "(function(){try{window.location.assign(${quote(url)});}catch(e){window.location.href=${quote(url)};}return true;})()",
+            timeoutMs = 1200L,
+        )
+    }
 
     suspend fun detectRateLimitOrBlock(): JSONObject =
         controller.evalJsonObject("window.__MetaAutoDom && window.__MetaAutoDom.detectRateLimitOrBlock()")
