@@ -105,6 +105,10 @@ class TabAutomationEngine(
         recordLog(message, isError = true)
     }
 
+    fun onContentReadyUpdated(ready: Boolean) {
+        _state.update { it.copy(hasRenderedContent = ready) }
+    }
+
     fun start() {
         if (isRunningFlag) return
         val pw = passwordProvider()
@@ -386,7 +390,9 @@ class TabAutomationEngine(
 
     private suspend fun stepOpenMeta(ctx: TabContext) {
         if (!ctx.sessionPrepared) {
-            controller.wipeSession(clearHttpCache = false)
+            if (controller.hasNavigatedOnce) {
+                controller.wipeSession(clearHttpCache = false, loadBlank = false)
+            }
             mailClient.resetSession()
             ctx.sessionPrepared = true
         }
@@ -399,12 +405,13 @@ class TabAutomationEngine(
                 if (loadTry == 0) 11_000L else 16_000L,
             )
             if (ready != null) {
+                onContentReadyUpdated(true)
                 recordLog("Loaded meta.ai ($ready).")
                 return
             }
             if (loadTry == 0) {
                 recordLog("Retrying meta.ai load...")
-                controller.wipeSession(clearHttpCache = false)
+                controller.wipeSession(clearHttpCache = false, loadBlank = false)
             }
         }
         throw IllegalStateException("meta.ai Log in / Sign up controls did not render")

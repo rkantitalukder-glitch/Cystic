@@ -62,6 +62,7 @@ class AutomationManager(
                 onProgressChanged = { progress, loading -> engineRef.onProgressUpdated(progress, loading) },
                 onFileChooserRequested = { callback -> fulfillFileChooserWithActiveSelfie(callback) },
                 onErrorReceived = { msg -> engineRef.onWebViewError(msg) },
+                onContentReadyChanged = { ready -> engineRef.onContentReadyUpdated(ready) },
             )
 
             engineRef = TabAutomationEngine(

@@ -123,17 +123,6 @@ fun DeepSpaceBackground(
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    val infinite = rememberInfiniteTransition(label = "ambientGlow")
-    val drift by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 9000, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "ambientDrift",
-    )
-
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -151,11 +140,11 @@ fun DeepSpaceBackground(
                         NeonPurple.copy(alpha = 0.08f),
                         Color.Transparent,
                     ),
-                    center = Offset(w * (0.14f + 0.06f * drift), h * (0.09f + 0.03f * drift)),
+                    center = Offset(w * 0.16f, h * 0.10f),
                     radius = w * 0.78f,
                 ),
                 radius = w * 0.78f,
-                center = Offset(w * (0.14f + 0.06f * drift), h * (0.09f + 0.03f * drift)),
+                center = Offset(w * 0.16f, h * 0.10f),
             )
 
             // Neon Orange halo top-right
@@ -166,11 +155,11 @@ fun DeepSpaceBackground(
                         NeonOrange.copy(alpha = 0.04f),
                         Color.Transparent,
                     ),
-                    center = Offset(w * (0.90f - 0.05f * drift), h * (0.16f + 0.04f * drift)),
+                    center = Offset(w * 0.88f, h * 0.18f),
                     radius = w * 0.62f,
                 ),
                 radius = w * 0.62f,
-                center = Offset(w * (0.90f - 0.05f * drift), h * (0.16f + 0.04f * drift)),
+                center = Offset(w * 0.88f, h * 0.18f),
             )
 
             // Neon Cyan halo mid/lower
@@ -181,11 +170,11 @@ fun DeepSpaceBackground(
                         NeonCyan.copy(alpha = 0.04f),
                         Color.Transparent,
                     ),
-                    center = Offset(w * (0.22f + 0.10f * drift), h * (0.64f - 0.06f * drift)),
+                    center = Offset(w * 0.26f, h * 0.62f),
                     radius = w * 0.75f,
                 ),
                 radius = w * 0.75f,
-                center = Offset(w * (0.22f + 0.10f * drift), h * (0.64f - 0.06f * drift)),
+                center = Offset(w * 0.26f, h * 0.62f),
             )
 
             // Neon Purple halo bottom-right
@@ -196,11 +185,11 @@ fun DeepSpaceBackground(
                         NeonPurple.copy(alpha = 0.04f),
                         Color.Transparent,
                     ),
-                    center = Offset(w * (0.86f - 0.08f * drift), h * (0.90f - 0.03f * drift)),
+                    center = Offset(w * 0.84f, h * 0.88f),
                     radius = w * 0.72f,
                 ),
                 radius = w * 0.72f,
-                center = Offset(w * (0.86f - 0.08f * drift), h * (0.90f - 0.03f * drift)),
+                center = Offset(w * 0.84f, h * 0.88f),
             )
         }
         content()

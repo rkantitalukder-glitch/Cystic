@@ -680,18 +680,21 @@ private fun TabGridCard(
                     .background(DeepSpaceBg),
                 contentAlignment = Alignment.Center,
             ) {
+                val showLiveWebView = hasActivePage && tabState.hasRenderedContent
+                val targetWebAlpha = if (showLiveWebView) 1f else 0f
+
                 if (!isZoomedOut && allowWebViewMount) {
                     AndroidView(
                         factory = {
                             controller.getOrCreateWebView().also { wv ->
                                 wv.clearFocus()
                                 (wv.parent as? ViewGroup)?.removeView(wv)
+                                wv.alpha = targetWebAlpha
                             }
                         },
                         update = { wv ->
-                            val targetAlpha = if (hasActivePage && !(tabState.isPageLoading && tabState.pageProgress < 25)) 1f else 0.01f
-                            if (wv.alpha != targetAlpha) {
-                                wv.alpha = targetAlpha
+                            if (wv.alpha != targetWebAlpha) {
+                                wv.animate().alpha(targetWebAlpha).setDuration(180L).start()
                             }
                         },
                         modifier = Modifier.fillMaxSize(),
@@ -706,8 +709,8 @@ private fun TabGridCard(
                     )
                 }
 
-                // Sleek dark loading veil when running before page paints (prevents white blank flash)
-                if (tabState.isRunning && !isZoomedOut && (!hasActivePage || (tabState.isPageLoading && tabState.pageProgress < 25))) {
+                // Sleek dark loading veil until real DOM content renders (never shows a blank white screen)
+                if (tabState.isRunning && !isZoomedOut && !showLiveWebView) {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
@@ -732,7 +735,11 @@ private fun TabGridCard(
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = if (tabState.pageProgress > 0) "Loading ${tabState.pageProgress}%" else "Connecting...",
+                            text = when {
+                                tabState.pageProgress in 1..99 -> "Loading ${tabState.pageProgress}%"
+                                tabState.currentUrl.startsWith("http") -> "Rendering page..."
+                                else -> "Opening meta.ai..."
+                            },
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 10.sp,

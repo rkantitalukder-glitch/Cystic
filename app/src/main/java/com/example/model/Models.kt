@@ -81,6 +81,7 @@ data class TabUiState(
     val logs: List<LogEntry> = emptyList(),
     val pageProgress: Int = 0,
     val isPageLoading: Boolean = false,
+    val hasRenderedContent: Boolean = false,
 )
 
 data class SelfiePhotoState(

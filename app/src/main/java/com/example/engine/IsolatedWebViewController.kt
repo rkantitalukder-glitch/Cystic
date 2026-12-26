@@ -14,6 +14,7 @@ import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.Profile
+import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.example.data.SelfieRepository
@@ -45,6 +46,7 @@ class IsolatedWebViewController(
     private val onProgressChanged: (Int, Boolean) -> Unit,
     private val onFileChooserRequested: (ValueCallback<Array<Uri>>) -> Unit,
     private val onErrorReceived: (String) -> Unit = {},
+    private val onContentReadyChanged: (Boolean) -> Unit = {},
 ) {
     private val profileName = "meta_auto_pro_profile_t${tabIndex + 1}"
     private val domHelpersJs: String by lazy {
@@ -70,6 +72,33 @@ class IsolatedWebViewController(
         private set
 
     private var defaultSystemUa: String = ""
+
+    @Volatile
+    var hasNavigatedOnce: Boolean = false
+        private set
+
+    @Volatile
+    private var lastContentReady: Boolean = false
+
+    private fun setContentReady(ready: Boolean) {
+        if (lastContentReady != ready) {
+            lastContentReady = ready
+            onContentReadyChanged(ready)
+        }
+    }
+
+    private fun probeVisibleContent(view: WebView?) {
+        if (view == null || lastContentReady) return
+        val u = view.url.orEmpty()
+        if (u.isBlank() || u == "about:blank") return
+        view.evaluateJavascript(
+            "(function(){try{var b=document.body;if(!b)return false;var t=(b.innerText||'').trim();if(t.length>0)return true;return Boolean(b.querySelector('input,button,a,img,svg,canvas,form,[role=\"button\"]'));}catch(e){return false;}})()"
+        ) { res ->
+            if (res?.trim() == "true") {
+                setContentReady(true)
+            }
+        }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     fun getOrCreateWebView(): WebView {
@@ -109,14 +138,23 @@ class IsolatedWebViewController(
                     defaultSystemUa = userAgentString.orEmpty()
                 }
                 applyUserAgent(this, desktopUaProvider())
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+                    runCatching { WebSettingsCompat.setAlgorithmicDarkeningAllowed(this, true) }
+                }
             }
 
             webViewClient = object : WebViewClient() {
                 override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                     super.onPageStarted(view, url, favicon)
                     val u = url.orEmpty()
+                    if (u.startsWith("http")) {
+                        hasNavigatedOnce = true
+                    }
                     currentUrl = u
                     isLoading = true
+                    if (u != "about:blank") {
+                        setContentReady(false)
+                    }
                     onUrlChanged(u)
                     onProgressChanged(5, true)
                 }
@@ -124,20 +162,28 @@ class IsolatedWebViewController(
                 override fun onPageCommitVisible(view: WebView?, url: String?) {
                     super.onPageCommitVisible(view, url)
                     if (!url.isNullOrBlank() && url != "about:blank") {
+                        view?.evaluateJavascript(
+                            "(function(){try{if(document.documentElement&&!document.documentElement.style.backgroundColor){document.documentElement.style.backgroundColor='#090B10';}}catch(e){}})();",
+                            null,
+                        )
                         view?.evaluateJavascript(domHelpersJs, null)
+                        probeVisibleContent(view)
                     }
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     val u = url.orEmpty()
+                    if (u.isBlank() || u == "about:blank") {
+                        // Ignore synthetic about:blank finishes so they never overwrite active page loading state
+                        return
+                    }
                     currentUrl = u
                     isLoading = false
                     onUrlChanged(u)
                     onProgressChanged(100, false)
-                    if (u.isNotBlank() && u != "about:blank") {
-                        view?.evaluateJavascript(domHelpersJs, null)
-                    }
+                    view?.evaluateJavascript(domHelpersJs, null)
+                    probeVisibleContent(view)
                 }
 
                 override fun onReceivedError(
@@ -210,9 +256,14 @@ class IsolatedWebViewController(
             webChromeClient = object : WebChromeClient() {
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
                     super.onProgressChanged(view, newProgress)
+                    val u = view?.url.orEmpty()
+                    if (u.isBlank() || u == "about:blank") return
                     val loading = newProgress in 1..99
                     isLoading = loading
                     onProgressChanged(newProgress, loading)
+                    if (newProgress >= 45 && !lastContentReady) {
+                        probeVisibleContent(view)
+                    }
                 }
 
                 override fun onShowFileChooser(
@@ -254,7 +305,13 @@ class IsolatedWebViewController(
 
     suspend fun loadUrl(url: String) = withContext(Dispatchers.Main) {
         val wv = getOrCreateWebView()
+        if (url.startsWith("http")) {
+            hasNavigatedOnce = true
+        }
+        setContentReady(false)
         currentUrl = url
+        onUrlChanged(url)
+        onProgressChanged(5, true)
         wv.loadUrl(url)
     }
 
@@ -319,35 +376,54 @@ class IsolatedWebViewController(
         return raw == "true"
     }
 
-    suspend fun wipeSession(clearHttpCache: Boolean = false): Unit = withContext(Dispatchers.Main) {
-        runCatching { evalRaw("window.__MetaAutoDom && window.__MetaAutoDom.clearPageStorage()", 900L) }
+    suspend fun wipeSession(
+        clearHttpCache: Boolean = false,
+        loadBlank: Boolean = true,
+    ): Unit = withContext(Dispatchers.Main) {
+        if (hasNavigatedOnce) {
+            runCatching { evalRaw("window.__MetaAutoDom && window.__MetaAutoDom.clearPageStorage()", 900L) }
+        }
 
         val cm = profile?.cookieManager ?: CookieManager.getInstance()
-        runCatching {
-            cm.removeAllCookies(null)
-            cm.flush()
+        withTimeoutOrNull(1200L) {
+            suspendCancellableCoroutine { cont ->
+                runCatching {
+                    cm.removeAllCookies {
+                        cm.flush()
+                        if (cont.isActive) cont.resume(Unit)
+                    }
+                }.onFailure {
+                    if (cont.isActive) cont.resume(Unit)
+                }
+            }
         }
 
         val storage = profile?.webStorage ?: WebStorage.getInstance()
         runCatching { storage.deleteAllData() }
 
+        setContentReady(false)
         webView?.apply {
             clearFocus()
             stopLoading()
             if (clearHttpCache) clearCache(true)
             clearFormData()
             clearHistory()
-            loadDataWithBaseURL(
-                "about:blank",
-                "<!doctype html><html><head><meta name='color-scheme' content='dark'></head><body style='background:#090B10;margin:0'></body></html>",
-                "text/html",
-                "utf-8",
-                null,
-            )
+            if (loadBlank) {
+                loadDataWithBaseURL(
+                    "about:blank",
+                    "<!doctype html><html><head><meta name='color-scheme' content='dark'></head><body style='background:#090B10;margin:0'></body></html>",
+                    "text/html",
+                    "utf-8",
+                    null,
+                )
+            }
         }
-        currentUrl = "about:blank"
-        onUrlChanged("about:blank")
-        onProgressChanged(0, false)
+        if (loadBlank) {
+            currentUrl = "about:blank"
+            onUrlChanged("about:blank")
+            onProgressChanged(0, false)
+        }
+        hasNavigatedOnce = false
     }
 
     fun destroy() {
