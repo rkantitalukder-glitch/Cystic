@@ -297,6 +297,13 @@ class TabAutomationEngine(
                         interruptibleSleep(300L, token, "Reloading fresh session")
                     }
 
+                    msg.startsWith("CARD_CHECK_RESET:") -> {
+                        recordLog("Card verification screen detected — wiping cookies/session & restarting from meta.ai...")
+                        controller.wipeSession(clearHttpCache = true)
+                        mailClient.resetSession()
+                        interruptibleSleep(250L, token, "Restarting fresh session")
+                    }
+
                     isRateLimitError(msg) -> {
                         ctx.consecutiveRateLimits++
                         val backoff = minOf(90_000L, 25_000L * ctx.consecutiveRateLimits)
@@ -340,6 +347,9 @@ class TabAutomationEngine(
 
                 if (stepName != "open_meta" && stepName != "clear_and_next") {
                     val rate = dom.detectRateLimitOrBlock()
+                    if (rate.optBoolean("cardVerification")) {
+                        throw IllegalStateException("CARD_CHECK_RESET:${rate.optString("reason")}")
+                    }
                     if (rate.optBoolean("accessDenied")) {
                         throw IllegalStateException("ACCESS_DENIED_RESET:${rate.optString("reason")}")
                     }
@@ -356,7 +366,7 @@ class TabAutomationEngine(
                 val msg = e.message ?: e.toString()
                 if (!isRunningFlag || runToken != ctx.token || msg == "Aborted" ||
                     msg.startsWith("PASSWORD_HIDE_RESET:") || msg.startsWith("ACCESS_DENIED_RESET:") ||
-                    isRateLimitError(msg)
+                    msg.startsWith("CARD_CHECK_RESET:") || isRateLimitError(msg)
                 ) {
                     throw e
                 }
@@ -689,6 +699,9 @@ class TabAutomationEngine(
         while (System.currentTimeMillis() < deadline) {
             if (!isRunningFlag || runToken != ctx.token) throw IllegalStateException("Aborted")
             val st = dom.getMuseVerificationState()
+            if (st.optBoolean("onCardVerification")) {
+                throw IllegalStateException("CARD_CHECK_RESET:confirm_with_card")
+            }
             if (st.optBoolean("onMetaHome")) {
                 recordLog("Meta AI Home detected — proceeding to 2FA!")
                 return
@@ -841,7 +854,12 @@ class TabAutomationEngine(
         ) {
             return initialUrl
         }
-        if (controller.isLoadingUrlMatching("accountscenter.meta.com") ||
+        val targetSegment = when {
+            isTwoFactorTarget -> "two_factor"
+            isContactTarget -> "contact_points"
+            else -> targetUrl.lowercase()
+        }
+        if (controller.isLoadingUrlMatching(targetSegment) ||
             controller.isLoadingUrlMatching("auth.meta.com")
         ) {
             dom.waitForTabComplete(9000L, "accountscenter.meta.com")
@@ -1078,9 +1096,18 @@ class TabAutomationEngine(
         val country = countryProvider()
         ctx.country = country
         val national = ctx.phone2faNational.ifBlank { PhoneAndIdentityGenerator.generatePhoneNumberForCountry(country) }
-        val sel = dom.waitForElement(PHONE_SELECTORS, 14_000L)
+        var sel = dom.waitForElement(PHONE_SELECTORS, 14_000L)
             ?: throw IllegalStateException("2FA phone input field not found")
-        val hasPicker = runCatching { dom.selectPhoneCountry(country) }.getOrDefault(false)
+        var hasPicker = runCatching { dom.selectPhoneCountry(country) }.getOrDefault(false)
+        if (!hasPicker) {
+            // Give first-time 2FA screen a moment to hydrate its custom country picker and retry once.
+            dom.interruptibleDelay(280L)
+            hasPicker = runCatching { dom.selectPhoneCountry(country) }.getOrDefault(false)
+        }
+        if (hasPicker) {
+            dom.interruptibleDelay(220L)
+            sel = dom.waitForElement(PHONE_SELECTORS, 2500L, autoScroll = false) ?: sel
+        }
         val phoneToFill = when {
             country == Country2Fa.BD -> national
             hasPicker -> national
@@ -1094,7 +1121,7 @@ class TabAutomationEngine(
 
         dom.fillInput(sel, phoneToFill, matchDigitsOnly = country != Country2Fa.BD)
         dom.interruptibleDelay(180L)
-        recordLog("Entered 2FA phone (${country.code}): $canonical")
+        recordLog("Entered 2FA phone (${country.code}, picker=$hasPicker): $canonical")
 
         val initialUrl = controller.getUrl()
         val nextTargets = listOf("Next", "Continue", "button[type=\"submit\"]")
@@ -1366,14 +1393,14 @@ class TabAutomationEngine(
                 !landing.optBoolean("onPasswordPrompt")
 
             if (!AccountsCenterRoutes.isAccountsCenterOrMetaFlowUrl(curUrlLower) || onWrongAccountsCenter) {
-                if (controller.isLoadingUrlMatching("accountscenter.meta.com") ||
+                if (controller.isLoadingUrlMatching("two_factor") ||
                     controller.isLoadingUrlMatching("auth.meta.com")
                 ) {
-                    dom.interruptibleDelay(350L)
+                    dom.interruptibleDelay(280L)
                     continue
                 }
                 ensureNavigatedToAccountsCenter(TWO_FACTOR_URL, "Authenticator 2FA")
-                dom.interruptibleDelay(260L)
+                dom.interruptibleDelay(220L)
                 continue
             }
             if (landing.optBoolean("hasAuthAppOption") || dom.waitForElement(authTargets, 220L, autoScroll = false) != null) {

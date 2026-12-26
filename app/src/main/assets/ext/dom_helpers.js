@@ -755,11 +755,12 @@
       const captchaContainers = queryDeep('[id*="captcha" i], [class*="captcha" i], [data-testid*="captcha" i], [aria-label*="reCAPTCHA" i]');
       const hasUsableCaptchaContainer = captchaContainers.some((n) => { if (!isVisible(n)) return false; const r = n.getBoundingClientRect(); return r.width >= 90 && r.height >= 45; });
       const bodyApos = bodyLower.replace(/[\u2018\u2019\u02BC]/g, "'");
+      const onCardVerification = /confirm that it's you with a card|confirm it's you with a card|add a credit or debit card|i've added my card|verify your identity with a card/.test(bodyApos);
       const hasCaptchaText = /i'm not a robot|recaptcha|solve the puzzle|complete security check|select all images|can't read this text|hear this code|get a new code|enter the characters|enter the code shown/.test(bodyApos);
-      const hasCaptchaActive = !onSelfieUpload && (hasUsableCaptchaIframe || hasUsableCaptchaContainer || hasCaptchaText);
+      const hasCaptchaActive = !onSelfieUpload && !onCardVerification && (hasUsableCaptchaIframe || hasUsableCaptchaContainer || hasCaptchaText);
 
       const humanPhrases = ["human verification","confirm that you're human","confirm that you are human","confirm you're human","verify you are human","verify you're human","are you human","complete security check","solve the puzzle","captcha","recaptcha","i'm not a robot","real person"];
-      const onHumanVerification = !onSelfieUpload && (urlLower.includes("/checkpoints/") || humanPhrases.some((p) => bodyLower.includes(p)) || hasCaptchaActive);
+      const onHumanVerification = !onSelfieUpload && !onCardVerification && (urlLower.includes("/checkpoints/") || humanPhrases.some((p) => bodyLower.includes(p)) || hasCaptchaActive);
 
       const errorPhrases = ["that code is incorrect or has expired","code is incorrect or has expired","code is incorrect","incorrect code","invalid code","wrong code","code has expired","code expired","that code didn't work","something went wrong"];
       const matchedError = errorPhrases.find((p) => bodyLower.includes(p)) || "";
@@ -787,7 +788,7 @@
 
       return {
         url, onMetaHome, onWelcomeMuse, onEnterPasswordInstead, onPasswordLogin, onMetaQuest,
-        onHumanVerification, onSelfieUpload, hasCaptchaActive,
+        onHumanVerification, onSelfieUpload, onCardVerification, hasCaptchaActive,
         hasBrokenOrEmptyEmbed: onHumanVerification && !hasCaptchaActive && !hasConfirmBtn && !hasEnabledContinueBtn && hasDisabledContinueBtn,
         hasError: Boolean(matchedError), errorText: matchedError, isLoading,
         hasEnabledOtpInputs: enabledOtpInputs.length > 0, otpValues,
@@ -1029,15 +1030,19 @@
     detectRateLimitOrBlock() {
       const url = (window.location.href || "").toLowerCase();
       const bodyLower = ((document.body && document.body.innerText) || "").replace(/\s+/g, " ").toLowerCase();
+      const bodyApos = bodyLower.replace(/[\u2018\u2019\u02BC]/g, "'");
+      if (/confirm that it's you with a card|confirm it's you with a card|add a credit or debit card|i've added my card|verify your identity with a card/.test(bodyApos)) {
+        return { limited: false, accessDenied: false, cardVerification: true, reason: "confirm_with_card" };
+      }
       if (/join the waiting list for muse|join waitlist|isn't available in your country/.test(bodyLower)) {
-        return { limited: false, accessDenied: false, reason: "" };
+        return { limited: false, accessDenied: false, cardVerification: false, reason: "" };
       }
       const denied = ["you are not allowed to access this page at this time","not allowed to access this page","access denied"].find((p) => bodyLower.includes(p));
-      if (denied) return { limited: true, accessDenied: true, reason: denied };
+      if (denied) return { limited: true, accessDenied: true, cardVerification: false, reason: denied };
       const limit = ["too many requests","temporarily blocked","temporarily restricted","we limit how often","rate limit","http 429","error 429","please wait a few minutes","unusual activity detected","suspicious activity","action blocked","try again later"].find((p) => bodyLower.includes(p));
-      if (limit) return { limited: true, accessDenied: false, reason: limit };
-      if (url.includes("rate_limit")) return { limited: true, accessDenied: false, reason: "rate_limit" };
-      return { limited: false, accessDenied: false, reason: "" };
+      if (limit) return { limited: true, accessDenied: false, cardVerification: false, reason: limit };
+      if (url.includes("rate_limit")) return { limited: true, accessDenied: false, cardVerification: false, reason: "rate_limit" };
+      return { limited: false, accessDenied: false, cardVerification: false, reason: "" };
     },
 
     selectPhoneCountry(cfg) {
@@ -1066,9 +1071,9 @@
         }
       }
 
-      // Meta Accounts Center custom country row: "<Country Name> (+XXX)   Change"
+      // Meta Accounts Center custom country row: "<Country Name> (+XXX)" or "<Country Name> +XXX" with or without "Change"
       const bodyText = ((document.body && document.body.innerText) || "").replace(/\s+/g, " ");
-      const countryLineMatch = bodyText.match(/(?:united states|canada|bangladesh|japan|[a-z][a-z\s]{2,30})\s*\(\+\d{1,4}\)/i);
+      const countryLineMatch = bodyText.match(/(?:united states|canada|bangladesh|japan|[a-z][a-z\s]{2,30})\s*\(?\+\d{1,4}\)?/i);
       if (countryLineMatch) {
         const curLabel = countryLineMatch[0];
         if (matches(curLabel)) {
@@ -1084,7 +1089,28 @@
       if (changeBtns.length > 0) {
         const btn = changeBtns.find((el) => el.tagName === "BUTTON" || el.tagName === "A" || el.getAttribute("role") === "button") || changeBtns[0];
         dispatchFullClick(btn);
-        return { hasPicker: true, selected: false, openedPicker: true, mode: "custom", dial };
+        return { hasPicker: true, selected: false, openedPicker: true, mode: "custom-change", dial };
+      }
+
+      // Direct combobox / button country picker used on first-time 2FA Add phone number screen
+      const pickerBtns = queryDeep('[role="combobox"], button, [role="button"], [aria-haspopup="listbox"], [aria-haspopup="dialog"]').filter((el) => {
+        if (!isVisible(el) || !isEnabled(el)) return false;
+        const l = getLabel(el);
+        const aria = (el.getAttribute("aria-label") || "").toLowerCase();
+        if (!l && !aria) return false;
+        if (l.length > 48) return false;
+        if (/^(next|continue|back|close|cancel|save|done)$/.test(l)) return false;
+        return /\(?\+\d{1,4}\)?/.test(l) ||
+          /country code|select country|change country/.test(aria) ||
+          /^(united states|canada|bangladesh|japan|us|ca|bd|jp)\b/i.test(l);
+      });
+      if (pickerBtns.length > 0) {
+        const bestPicker = pickerBtns.find((el) => /\(?\+\d{1,4}\)?/.test(getLabel(el))) || pickerBtns[0];
+        if (matches(getLabel(bestPicker))) {
+          return { hasPicker: true, selected: true, alreadySelected: true, current: getLabel(bestPicker), mode: "custom-combobox" };
+        }
+        dispatchFullClick(bestPicker);
+        return { hasPicker: true, selected: false, openedPicker: true, mode: "custom-combobox", dial };
       }
 
       return { hasPicker: false, selected: false };
@@ -1103,12 +1129,12 @@
         return t.includes(name);
       };
 
-      const dialog = document.querySelector('[role="dialog"], [aria-modal="true"]') || document.body;
+      const dialog = document.querySelector('[role="dialog"], [role="listbox"], [aria-modal="true"]') || document.body;
       const rows = Array.from(dialog.querySelectorAll('label, [role="radio"], [role="option"], [role="button"], button, li, div[tabindex="0"]'))
         .filter((el) => isVisible(el) && isEnabled(el));
       const matchedRow = rows.find((el) => {
         const l = getLabel(el);
-        return l.length <= 60 && matches(l) && /\+\d{1,4}|united states|canada|bangladesh|japan/i.test(l);
+        return l.length <= 60 && matches(l) && /\(?\+\d{1,4}\)?|united states|canada|bangladesh|japan/i.test(l);
       }) || rows.find((el) => {
         const l = getLabel(el);
         return l.length <= 45 && matches(l);
