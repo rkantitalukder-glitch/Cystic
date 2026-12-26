@@ -63,7 +63,6 @@ import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -574,16 +573,15 @@ private fun TabGridCard(
 ) {
     val statusColor = statusColorFor(tabState.status, accent)
     val shape = RoundedCornerShape(20.dp)
-    val hasActivePage = tabState.currentUrl.isNotBlank() && tabState.currentUrl != "about:blank"
+    val hasActivePage = remember(tabState.currentUrl) {
+        tabState.currentUrl.isNotBlank() && tabState.currentUrl != "about:blank"
+    }
+    val roundedProgress = remember(tabState.pageProgress) {
+        ((tabState.pageProgress + 4) / 5 * 5).coerceIn(5, 100) / 100f
+    }
 
     Box(
         modifier = modifier
-            .shadow(
-                elevation = if (tabState.isRunning) 4.dp else 2.dp,
-                shape = shape,
-                ambientColor = if (tabState.isRunning) statusColor.copy(alpha = 0.25f) else accent.copy(alpha = 0.14f),
-                spotColor = accent.copy(alpha = 0.16f),
-            )
             .clip(shape)
             .background(
                 Brush.verticalGradient(
@@ -673,7 +671,7 @@ private fun TabGridCard(
 
             if (tabState.isPageLoading) {
                 LinearProgressIndicator(
-                    progress = { (tabState.pageProgress / 100f).coerceIn(0.05f, 1f) },
+                    progress = { roundedProgress },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(2.dp),
@@ -682,7 +680,7 @@ private fun TabGridCard(
                 )
             }
 
-            // Live WebView body — shown immediately like Video 2 (zero blocking loading veil!)
+            // Live WebView body — shown immediately (zero blocking loading veil)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()

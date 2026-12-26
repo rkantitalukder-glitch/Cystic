@@ -127,7 +127,8 @@ class IsolatedWebViewController(
                 }
             }
 
-            setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
+            // Let Chromium's own GPU compositor render directly instead of allocating 4 extra full-res FBO layers.
+            setLayerType(android.view.View.LAYER_TYPE_NONE, null)
             setBackgroundColor(Color.parseColor("#0F131C"))
             isVerticalScrollBarEnabled = false
             isHorizontalScrollBarEnabled = false
@@ -152,6 +153,9 @@ class IsolatedWebViewController(
                 mediaPlaybackRequiresUserGesture = true
                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                 cacheMode = WebSettings.LOAD_DEFAULT
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                    offscreenPreRaster = false
+                }
                 if (defaultSystemUa.isEmpty()) {
                     defaultSystemUa = userAgentString.orEmpty()
                 }
