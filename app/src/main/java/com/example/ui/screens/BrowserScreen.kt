@@ -130,12 +130,11 @@ fun BrowserScreen(
     val anyError = tabStates.any { it.status == TabRunStatus.Error }
     val anyCooldown = tabStates.any { it.status == TabRunStatus.Cooldown }
 
-    // Defer WebView creation past the very first frame and stagger T1–T4 so startup
-    // stays 60fps and avoids SurfaceSyncGroup timeouts & Chromium cache dir races.
+    // Fast staggered WebView mounting right after frame 1 so startup stays 60fps
     var mountedTabs by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) {
         for (count in 1..4) {
-            delay(if (count == 1) 200L else 180L)
+            delay(if (count == 1) 80L else 60L)
             mountedTabs = count
         }
     }
@@ -449,7 +448,7 @@ private fun TabStatusChip(
     val statusColor = statusColorFor(tab.status, accent)
     val shape = RoundedCornerShape(12.dp)
 
-    Row(
+    Column(
         modifier = modifier
             .iosPressScale(interactionSource, pressedScale = 0.94f)
             .clip(shape)
@@ -467,39 +466,51 @@ private fun TabStatusChip(
                 indication = ripple(color = statusColor),
                 onClick = onClick,
             )
-            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .padding(horizontal = 6.dp, vertical = 5.dp)
             .testTag("chip_${tab.label.lowercase()}"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
     ) {
-        Box(
-            modifier = Modifier
-                .size(6.dp)
-                .clip(CircleShape)
-                .background(if (tab.isRunning) statusColor else TextMuted.copy(alpha = 0.7f))
-        )
-        Spacer(modifier = Modifier.width(4.dp))
-        Text(
-            text = tab.label,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontWeight = FontWeight.Bold,
-                fontSize = 11.sp,
-            ),
-            color = if (tab.isRunning) TextPrimary else TextSecondary,
-            maxLines = 1,
-        )
-        if (tab.taskCount > 0) {
-            Spacer(modifier = Modifier.width(3.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(if (tab.isRunning) statusColor else TextMuted.copy(alpha = 0.7f))
+            )
+            Spacer(modifier = Modifier.width(4.dp))
             Text(
-                text = "·${tab.taskCount}",
+                text = tab.label,
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontWeight = FontWeight.Bold,
-                    fontSize = 10.sp,
+                    fontSize = 11.sp,
                 ),
-                color = NeonEmerald,
+                color = if (tab.isRunning) TextPrimary else TextSecondary,
                 maxLines = 1,
             )
+            if (tab.taskCount > 0) {
+                Spacer(modifier = Modifier.width(3.dp))
+                Text(
+                    text = "·${tab.taskCount}",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 9.5.sp,
+                    ),
+                    color = NeonEmerald,
+                    maxLines = 1,
+                )
+            }
         }
+        Text(
+            text = if (tab.isRunning) tab.currentStep else "idle",
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
+            color = if (tab.isRunning) statusColor else TextMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -672,7 +683,7 @@ private fun TabGridCard(
                 )
             }
 
-            // Live WebView body
+            // Live WebView body — shown immediately like Video 2 (zero blocking loading veil!)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -680,8 +691,7 @@ private fun TabGridCard(
                     .background(DeepSpaceBg),
                 contentAlignment = Alignment.Center,
             ) {
-                val showLiveWebView = hasActivePage && tabState.hasRenderedContent
-                val targetWebAlpha = if (showLiveWebView) 1f else 0f
+                val showLiveWebView = tabState.isRunning || hasActivePage
 
                 if (!isZoomedOut && allowWebViewMount) {
                     AndroidView(
@@ -689,12 +699,13 @@ private fun TabGridCard(
                             controller.getOrCreateWebView().also { wv ->
                                 wv.clearFocus()
                                 (wv.parent as? ViewGroup)?.removeView(wv)
-                                wv.alpha = targetWebAlpha
+                                wv.alpha = if (showLiveWebView) 1f else 0f
                             }
                         },
                         update = { wv ->
-                            if (wv.alpha != targetWebAlpha) {
-                                wv.animate().alpha(targetWebAlpha).setDuration(180L).start()
+                            val targetAlpha = if (showLiveWebView) 1f else 0f
+                            if (wv.alpha != targetAlpha) {
+                                wv.alpha = targetAlpha
                             }
                         },
                         modifier = Modifier.fillMaxSize(),
@@ -709,48 +720,7 @@ private fun TabGridCard(
                     )
                 }
 
-                // Sleek dark loading veil until real DOM content renders (never shows a blank white screen)
-                if (tabState.isRunning && !isZoomedOut && !showLiveWebView) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.radialGradient(
-                                    listOf(
-                                        accent.copy(alpha = 0.16f),
-                                        DeepSpaceBg.copy(alpha = 0.96f),
-                                    )
-                                )
-                            )
-                            .clickable(onClick = onZoom)
-                            .padding(10.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        androidx.compose.material3.CircularProgressIndicator(
-                            modifier = Modifier.size(26.dp),
-                            color = accent,
-                            trackColor = accent.copy(alpha = 0.18f),
-                            strokeWidth = 2.5.dp,
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = when {
-                                tabState.pageProgress in 1..99 -> "Loading ${tabState.pageProgress}%"
-                                tabState.currentUrl.startsWith("http") -> "Rendering page..."
-                                else -> "Opening meta.ai..."
-                            },
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 10.sp,
-                            ),
-                            color = TextSecondary,
-                            maxLines = 1,
-                        )
-                    }
-                }
-
-                // Idle Glassmorphism overlay: "T1 Ready to automate"
+                // Idle Glassmorphism overlay: "T1 Ready to automate" (only when idle & empty)
                 if (!tabState.isRunning && !hasActivePage && !isZoomedOut) {
                     Column(
                         modifier = Modifier
@@ -795,43 +765,6 @@ private fun TabGridCard(
                             color = TextMuted,
                             maxLines = 1,
                         )
-                    }
-                }
-
-                // Running bottom status pill overlay
-                if (tabState.isRunning || tabState.status == TabRunStatus.Error || tabState.status == TabRunStatus.Cooldown) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .padding(6.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(DeepSpaceBg.copy(alpha = 0.84f))
-                            .border(0.8.dp, statusColor.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
-                            .padding(horizontal = 7.dp, vertical = 4.dp),
-                    ) {
-                        Column {
-                            Text(
-                                text = AutomationSteps.friendlyLabel(tabState.currentStep),
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 9.sp,
-                                ),
-                                color = statusColor,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val sub = tabState.tempMail.ifBlank { tabState.lastMessage }
-                            if (sub.isNotBlank()) {
-                                Text(
-                                    text = sub,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
-                                    color = TextSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
                     }
                 }
             }

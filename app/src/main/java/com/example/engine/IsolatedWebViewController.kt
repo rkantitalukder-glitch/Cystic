@@ -91,13 +91,7 @@ class IsolatedWebViewController(
         if (view == null || lastContentReady) return
         val u = view.url.orEmpty()
         if (u.isBlank() || u == "about:blank") return
-        view.evaluateJavascript(
-            "(function(){try{var b=document.body;if(!b)return false;var t=(b.innerText||'').trim();if(t.length>0)return true;return Boolean(b.querySelector('input,button,a,img,svg,canvas,form,[role=\"button\"]'));}catch(e){return false;}})()"
-        ) { res ->
-            if (res?.trim() == "true") {
-                setContentReady(true)
-            }
-        }
+        setContentReady(true)
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -105,7 +99,7 @@ class IsolatedWebViewController(
         webView?.let { return it }
 
         val wv = WebView(context).apply {
-            setBackgroundColor(Color.parseColor("#090B10"))
+            setBackgroundColor(Color.parseColor("#0F131C"))
             isVerticalScrollBarEnabled = false
             isHorizontalScrollBarEnabled = false
             overScrollMode = WebView.OVER_SCROLL_NEVER
@@ -125,6 +119,8 @@ class IsolatedWebViewController(
                 javaScriptEnabled = true
                 domStorageEnabled = true
                 databaseEnabled = true
+                allowContentAccess = true
+                allowFileAccess = false
                 javaScriptCanOpenWindowsAutomatically = true
                 setSupportMultipleWindows(false)
                 loadWithOverviewMode = true
@@ -138,8 +134,10 @@ class IsolatedWebViewController(
                     defaultSystemUa = userAgentString.orEmpty()
                 }
                 applyUserAgent(this, desktopUaProvider())
-                if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
-                    runCatching { WebSettingsCompat.setAlgorithmicDarkeningAllowed(this, true) }
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+                    runCatching {
+                        WebSettingsCompat.setRequestedWithHeaderOriginAllowList(this, emptySet())
+                    }
                 }
             }
 
@@ -152,38 +150,28 @@ class IsolatedWebViewController(
                     }
                     currentUrl = u
                     isLoading = true
-                    if (u != "about:blank") {
-                        setContentReady(false)
-                    }
                     onUrlChanged(u)
-                    onProgressChanged(5, true)
+                    onProgressChanged(10, true)
                 }
 
                 override fun onPageCommitVisible(view: WebView?, url: String?) {
                     super.onPageCommitVisible(view, url)
                     if (!url.isNullOrBlank() && url != "about:blank") {
-                        view?.evaluateJavascript(
-                            "(function(){try{if(document.documentElement&&!document.documentElement.style.backgroundColor){document.documentElement.style.backgroundColor='#090B10';}}catch(e){}})();",
-                            null,
-                        )
+                        setContentReady(true)
                         view?.evaluateJavascript(domHelpersJs, null)
-                        probeVisibleContent(view)
                     }
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     val u = url.orEmpty()
-                    if (u.isBlank() || u == "about:blank") {
-                        // Ignore synthetic about:blank finishes so they never overwrite active page loading state
-                        return
-                    }
+                    if (u.isBlank() || u == "about:blank") return
                     currentUrl = u
                     isLoading = false
+                    setContentReady(true)
                     onUrlChanged(u)
                     onProgressChanged(100, false)
                     view?.evaluateJavascript(domHelpersJs, null)
-                    probeVisibleContent(view)
                 }
 
                 override fun onReceivedError(
@@ -287,14 +275,10 @@ class IsolatedWebViewController(
             settings.userAgentString =
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         } else {
-            val base = defaultSystemUa.ifBlank { settings.userAgentString.orEmpty() }
-            val cleaned = base
-                .replace("; wv", "")
-                .replace(Regex("Version/\\d+\\.\\d+\\s*"), "")
-                .replace(Regex("\\s{2,}"), " ")
-                .trim()
-            settings.userAgentString = cleaned.ifBlank {
-                "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+            // Keep the genuine unmodified system WebView User-Agent so HTTP User-Agent
+            // matches Chromium's internal Sec-CH-UA headers (prevents HTTP 403 WAF blocks).
+            if (defaultSystemUa.isNotBlank()) {
+                settings.userAgentString = defaultSystemUa
             }
         }
     }
