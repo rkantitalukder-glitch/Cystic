@@ -62,6 +62,7 @@ class AutomationManager(
                 onProgressChanged = { progress, loading -> engineRef.onProgressUpdated(progress, loading) },
                 onFileChooserRequested = { callback -> fulfillFileChooserWithActiveSelfie(callback) },
                 onErrorReceived = { msg -> engineRef.onWebViewError(msg) },
+                onInfoReceived = { msg -> engineRef.onWebViewInfo(msg) },
                 onContentReadyChanged = { ready -> engineRef.onContentReadyUpdated(ready) },
             )
 
@@ -124,8 +125,9 @@ class AutomationManager(
         engines.forEachIndexed { idx, engine ->
             if (!engine.state.value.isRunning) {
                 scope.launch {
-                    // Slight stagger so all 4 tabs initialize smoothly without spiking CPU/network
-                    kotlinx.coroutines.delay(idx * 250L)
+                    // Start T1 immediately and gently stagger T2-T4 so slow 4G bandwidth
+                    // is not starved by 4 concurrent meta.ai cold downloads at once.
+                    if (idx > 0) kotlinx.coroutines.delay(idx * 550L)
                     engine.start()
                 }
             }

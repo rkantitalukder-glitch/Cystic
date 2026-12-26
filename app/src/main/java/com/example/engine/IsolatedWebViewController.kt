@@ -46,6 +46,7 @@ class IsolatedWebViewController(
     private val onProgressChanged: (Int, Boolean) -> Unit,
     private val onFileChooserRequested: (ValueCallback<Array<Uri>>) -> Unit,
     private val onErrorReceived: (String) -> Unit = {},
+    private val onInfoReceived: (String) -> Unit = {},
     private val onContentReadyChanged: (Boolean) -> Unit = {},
 ) {
     private val profileName = "meta_auto_pro_profile_t${tabIndex + 1}"
@@ -99,17 +100,18 @@ class IsolatedWebViewController(
         webView?.let { return it }
 
         val wv = WebView(context).apply {
-            setBackgroundColor(Color.parseColor("#0F131C"))
-            isVerticalScrollBarEnabled = false
-            isHorizontalScrollBarEnabled = false
-            overScrollMode = WebView.OVER_SCROLL_NEVER
-
+            // Attach isolated profile FIRST before accessing CookieManager, settings, or loading URLs.
             if (isMultiProfileSupported) {
                 runCatching {
                     WebViewCompat.setProfile(this, profileName)
                     profile = WebViewCompat.getProfile(this)
                 }
             }
+
+            setBackgroundColor(Color.parseColor("#0F131C"))
+            isVerticalScrollBarEnabled = false
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = WebView.OVER_SCROLL_NEVER
 
             val cookieManager = profile?.cookieManager ?: CookieManager.getInstance()
             cookieManager.setAcceptCookie(true)
@@ -158,7 +160,7 @@ class IsolatedWebViewController(
                     super.onPageCommitVisible(view, url)
                     if (!url.isNullOrBlank() && url != "about:blank") {
                         setContentReady(true)
-                        view?.evaluateJavascript(domHelpersJs, null)
+                        injectHelpersIfNotChallenge(view)
                     }
                 }
 
@@ -171,7 +173,8 @@ class IsolatedWebViewController(
                     setContentReady(true)
                     onUrlChanged(u)
                     onProgressChanged(100, false)
-                    view?.evaluateJavascript(domHelpersJs, null)
+                    flushCookies()
+                    injectHelpersIfNotChallenge(view)
                 }
 
                 override fun onReceivedError(
@@ -194,8 +197,11 @@ class IsolatedWebViewController(
                     super.onReceivedHttpError(view, request, errorResponse)
                     if (request?.isForMainFrame == true) {
                         val code = errorResponse?.statusCode ?: 0
-                        if (code >= 400) {
-                            onErrorReceived("HTTP $code on ${request.url?.host ?: "page"}")
+                        val host = request.url?.host.orEmpty()
+                        if (MetaChallengeDetector.isChallengeHttpResponse(code, host, errorResponse?.responseHeaders)) {
+                            onInfoReceived("Meta verification check running on ${host.ifBlank { "meta.ai" }}...")
+                        } else if (code >= 400) {
+                            onErrorReceived("HTTP $code on ${host.ifBlank { "page" }}")
                         }
                     }
                 }
@@ -311,14 +317,44 @@ class IsolatedWebViewController(
         webView?.url?.also { currentUrl = it } ?: currentUrl
     }
 
-    suspend fun ensureHelpersInjected() {
-        val loaded = evalRaw(
-            "Boolean(window.__MetaAutoDom && window.__MetaAutoDom.__version === 1)",
-            timeoutMs = 1000L,
-        )?.trim()
-        if (loaded != "true") {
-            evalRaw(domHelpersJs, timeoutMs = 2500L)
+    fun flushCookies() {
+        runCatching { (profile?.cookieManager ?: CookieManager.getInstance()).flush() }
+    }
+
+    private fun injectHelpersIfNotChallenge(view: WebView?) {
+        if (view == null) return
+        runCatching {
+            view.evaluateJavascript(MetaChallengeDetector.QUICK_INJECT_GUARD_JS) { raw ->
+                val state = raw?.trim()?.trim('"')
+                if (state == "inject") {
+                    runCatching { view.evaluateJavascript(domHelpersJs, null) }
+                }
+            }
         }
+    }
+
+    suspend fun ensureHelpersInjected(): Boolean {
+        val state = evalRaw(
+            MetaChallengeDetector.QUICK_INJECT_GUARD_JS,
+            timeoutMs = 1200L,
+        )?.trim()?.trim('"')
+        return when (state) {
+            "ready" -> true
+            "challenge" -> false
+            "inject" -> {
+                evalRaw(domHelpersJs, timeoutMs = 2500L)
+                true
+            }
+            else -> false
+        }
+    }
+
+    suspend fun evalRawJsonObject(expression: String, timeoutMs: Long = 2000L): JSONObject? {
+        val raw = evalRaw(expression, timeoutMs) ?: return null
+        if (raw == "null" || raw == "undefined") return null
+        return runCatching {
+            JSONTokener(raw).nextValue() as? JSONObject
+        }.getOrNull()
     }
 
     suspend fun evalRaw(script: String, timeoutMs: Long = 3500L): String? =
@@ -338,7 +374,7 @@ class IsolatedWebViewController(
         }
 
     suspend fun evalJson(expression: String, timeoutMs: Long = 3500L): Any? {
-        ensureHelpersInjected()
+        if (!ensureHelpersInjected()) return null
         val raw = evalRaw(expression, timeoutMs) ?: return null
         if (raw == "null" || raw == "undefined") return null
         return runCatching {

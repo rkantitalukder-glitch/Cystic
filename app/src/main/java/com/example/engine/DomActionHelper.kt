@@ -32,6 +32,77 @@ class DomActionHelper(
         return !isAborted()
     }
 
+    /**
+     * Waits calmly for Meta's HTTP 403 `__rd_verify_` JS challenge to POST, store
+     * `rd_challenge`, run `window.location.reload()`, and load the real `meta.ai` page
+     * WITHOUT wiping cookies or injecting heavy DOM scripts mid-challenge.
+     */
+    suspend fun waitForMetaChallengeAndLoad(timeoutMs: Long = 30_000L): Boolean {
+        val start = System.currentTimeMillis()
+        val deadline = start + timeoutMs
+        var challengeSeenAt = 0L
+        var challengeLogged = false
+        var challengeReloads = 0
+        var netReloads = 0
+
+        while (System.currentTimeMillis() < deadline) {
+            if (isAborted()) return false
+            val light = controller.evalRawJsonObject(
+                MetaChallengeDetector.LIGHT_PAGE_HEALTH_JS,
+                timeoutMs = 1500L,
+            )
+            if (light != null) {
+                val isChallenge = light.optBoolean("isChallenge", false)
+                val isNetErr = light.optBoolean("isNetworkError", false)
+                val ready = light.optString("readyState", "")
+                val textLen = light.optInt("textLen", 0)
+                val hasInteractive = light.optBoolean("hasInteractive", false)
+
+                if (isChallenge) {
+                    val now = System.currentTimeMillis()
+                    if (challengeSeenAt == 0L) challengeSeenAt = now
+                    if (!challengeLogged) {
+                        challengeLogged = true
+                        log("Completing Meta browser check (keeping rd_challenge cookie)...")
+                    }
+                    // Only reload gently (keeping cookies) if the challenge script itself stalls > 12s
+                    if (now - challengeSeenAt > 12_000L && challengeReloads < 1) {
+                        challengeReloads++
+                        challengeSeenAt = now
+                        log("Retrying Meta verification check...")
+                        controller.reload()
+                        if (!interruptibleDelay(600)) return false
+                        continue
+                    }
+                    if (!interruptibleDelay(280)) return false
+                    continue
+                }
+
+                if (isNetErr && netReloads < 2) {
+                    netReloads++
+                    log("Network issue detected — refreshing tab ($netReloads/2)...")
+                    controller.reload()
+                    if (!interruptibleDelay(650)) return false
+                    continue
+                }
+
+                // Transitioned off challenge page into real Meta AI document
+                if (challengeLogged) {
+                    controller.flushCookies()
+                    challengeLogged = false
+                    challengeSeenAt = 0L
+                }
+
+                if ((ready == "complete" || ready == "interactive") && (hasInteractive || textLen >= 20)) {
+                    controller.flushCookies()
+                    return true
+                }
+            }
+            if (!interruptibleDelay(260)) return false
+        }
+        return false
+    }
+
     suspend fun waitForTabComplete(timeoutMs: Long = 10_000L, expectedHost: String = "") {
         val start = System.currentTimeMillis()
         val deadline = start + timeoutMs
@@ -44,27 +115,34 @@ class DomActionHelper(
             val url = controller.getUrl()
             val urlLower = url.lowercase()
             if (hostNeedle.isNotEmpty() && !urlLower.contains(hostNeedle) && System.currentTimeMillis() < hostCutoff) {
-                if (!interruptibleDelay(80)) return
+                if (!interruptibleDelay(90)) return
                 continue
             }
-            val health = controller.evalJsonObject("window.__MetaAutoDom && window.__MetaAutoDom.inspectHealth()")
-            if (health != null) {
-                val isNetErr = health.optBoolean("isNetworkError", false)
+            val light = controller.evalRawJsonObject(
+                MetaChallengeDetector.LIGHT_PAGE_HEALTH_JS,
+                timeoutMs = 1500L,
+            )
+            if (light != null) {
+                if (light.optBoolean("isChallenge", false)) {
+                    if (!interruptibleDelay(260)) return
+                    continue
+                }
+                val isNetErr = light.optBoolean("isNetworkError", false)
                 if (isNetErr && netReloads < 2) {
                     netReloads++
                     log("Network issue detected — refreshing tab ($netReloads/2)...")
                     controller.reload()
-                    if (!interruptibleDelay(500)) return
+                    if (!interruptibleDelay(550)) return
                     continue
                 }
-                val ready = health.optString("readyState", "")
+                val ready = light.optString("readyState", "")
                 if (ready == "complete" || (ready == "interactive" && !controller.isLoading)) {
                     return
                 }
             } else if (!controller.isLoading && url.isNotBlank()) {
                 return
             }
-            if (!interruptibleDelay(90)) return
+            if (!interruptibleDelay(140)) return
         }
     }
 
@@ -72,6 +150,7 @@ class DomActionHelper(
         targets: List<String>,
         timeoutMs: Long = 11_000L,
         autoScroll: Boolean = true,
+        pollIntervalMs: Long = 160L,
     ): String? {
         val jsArr = toJsArray(targets)
         val deadline = System.currentTimeMillis() + timeoutMs
@@ -82,6 +161,12 @@ class DomActionHelper(
             if (hit == "__META_ACCESS_DENIED__") {
                 throw IllegalStateException("ACCESS_DENIED_RESET:You are not allowed to access this page at this time.")
             }
+            if (hit == "__META_CHALLENGE__") {
+                val rem = deadline - System.currentTimeMillis()
+                if (rem <= 0L) break
+                if (!interruptibleDelay(minOf(300L, rem))) return null
+                continue
+            }
             if (!hit.isNullOrBlank()) return hit
 
             poll++
@@ -90,7 +175,7 @@ class DomActionHelper(
             }
             val rem = deadline - System.currentTimeMillis()
             if (rem <= 0L) break
-            if (!interruptibleDelay(minOf(120L, rem))) return null
+            if (!interruptibleDelay(minOf(pollIntervalMs, rem))) return null
         }
         return null
     }

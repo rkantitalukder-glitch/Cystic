@@ -43,34 +43,40 @@
   function isVisible(node) {
     if (!node) return false;
     if (node.closest && node.closest('[aria-hidden="true"], [inert]')) return false;
+    let checkedByNative = false;
     const selfStyle = window.getComputedStyle(node);
     if (selfStyle.display !== "contents" && typeof node.checkVisibility === "function") {
       try {
-        if (!node.checkVisibility({ checkVisibilityCSS: true })) return false;
+        if (!node.checkVisibility({ checkVisibilityCSS: true, opacityProperty: true, visibilityProperty: true })) {
+          return false;
+        }
+        checkedByNative = true;
       } catch {}
     }
-    let cur = node;
-    while (cur && cur.nodeType === 1) {
-      const style = window.getComputedStyle(cur);
-      if (
-        style.display === "none" ||
-        style.visibility === "hidden" ||
-        style.visibility === "collapse" ||
-        style.opacity === "0"
-      ) {
-        return false;
+    if (!checkedByNative) {
+      let cur = node;
+      while (cur && cur.nodeType === 1) {
+        const style = window.getComputedStyle(cur);
+        if (
+          style.display === "none" ||
+          style.visibility === "hidden" ||
+          style.visibility === "collapse" ||
+          style.opacity === "0"
+        ) {
+          return false;
+        }
+        if (
+          cur !== node &&
+          (style.overflow === "hidden" ||
+            style.overflow === "clip" ||
+            style.overflowX === "hidden" ||
+            style.overflowY === "hidden")
+        ) {
+          const pr = cur.getBoundingClientRect();
+          if (pr && (pr.width < 2 || pr.height < 2)) return false;
+        }
+        cur = cur.parentElement;
       }
-      if (
-        cur !== node &&
-        (style.overflow === "hidden" ||
-          style.overflow === "clip" ||
-          style.overflowX === "hidden" ||
-          style.overflowY === "hidden")
-      ) {
-        const pr = cur.getBoundingClientRect();
-        if (pr && (pr.width < 2 || pr.height < 2)) return false;
-      }
-      cur = cur.parentElement;
     }
     const rect = getEffectiveRect(node);
     if (!rect || rect.width < 2 || rect.height < 2) return false;
@@ -226,7 +232,14 @@
     },
 
     findFirstTarget(targetList) {
-      const accessDeniedBody = ((document.body && document.body.innerText) || "").replace(/\s+/g, " ").toLowerCase();
+      const rawBody = (document.body && document.body.innerText) || "";
+      if (rawBody.trim().length === 0) {
+        const docHtml = (document.documentElement && document.documentElement.innerHTML) || "";
+        if (docHtml.indexOf("__rd_verify_") !== -1 || docHtml.indexOf("executeChallenge") !== -1) {
+          return "__META_CHALLENGE__";
+        }
+      }
+      const accessDeniedBody = rawBody.replace(/\s+/g, " ").toLowerCase();
       if (
         accessDeniedBody.includes("you are not allowed to access this page at this time") ||
         (accessDeniedBody.includes("access denied") &&
@@ -236,8 +249,8 @@
       }
 
       const interactiveTags = 'a, button, [role="button"], [role="link"], input[type="button"], input[type="submit"], [tabindex="0"]';
-      const interactiveNodes = queryDeep(interactiveTags).filter(isVisible);
-      const textNodes = queryDeep("h1, h2, h3, h4, p, span, label, div").filter(isVisible);
+      let interactiveNodes = null;
+      let textNodes = null;
 
       for (const target of targetList) {
         if (!target) continue;
@@ -250,8 +263,17 @@
         const needle = rawTarget.replace(/\s+/g, " ").toLowerCase();
         if (!needle) continue;
 
+        if (!interactiveNodes) interactiveNodes = queryDeep(interactiveTags).filter(isVisible);
         if (interactiveNodes.some((n) => getLabel(n) === needle)) return target;
         if (interactiveNodes.some((n) => getLabel(n).includes(needle))) return target;
+      }
+
+      // Compute expensive full-document text node scan ONLY if interactive/selector checks missed
+      for (const target of targetList) {
+        if (!target) continue;
+        const needle = String(target).trim().replace(/\s+/g, " ").toLowerCase();
+        if (!needle) continue;
+        if (!textNodes) textNodes = queryDeep("h1, h2, h3, h4, p, span, label, div").filter(isVisible);
         if (textNodes.some((n) => getLabel(n) === needle)) return target;
         if (textNodes.some((n) => getLabel(n).includes(needle))) return target;
       }

@@ -105,6 +105,10 @@ class TabAutomationEngine(
         recordLog(message, isError = true)
     }
 
+    fun onWebViewInfo(message: String) {
+        recordLog(message, isError = false)
+    }
+
     fun onContentReadyUpdated(ready: Boolean) {
         _state.update { it.copy(hasRenderedContent = ready) }
     }
@@ -300,10 +304,16 @@ class TabAutomationEngine(
                     }
 
                     else -> {
-                        recordLog("Error at [${_state.value.currentStep}]: $msg", isError = true)
+                        val stepNow = _state.value.currentStep
+                        recordLog("Error at [$stepNow]: $msg", isError = true)
                         _state.update { it.copy(status = TabRunStatus.Error) }
-                        controller.wipeSession()
-                        mailClient.resetSession()
+                        if (MetaChallengeDetector.shouldWipeSessionOnError(stepNow, msg)) {
+                            controller.wipeSession()
+                            mailClient.resetSession()
+                        } else {
+                            // Keep rd_challenge cookie during open_meta retries so we don't loop on HTTP 403.
+                            recordLog("Keeping verification cookie and retrying meta.ai cleanly...")
+                        }
                         interruptibleSleep(1500L, token, "Recovering & restarting")
                     }
                 }
@@ -399,19 +409,28 @@ class TabAutomationEngine(
         recordLog("Opening https://www.meta.ai/ (clean isolated session)...")
         for (loadTry in 0 until 2) {
             controller.loadUrl(META_AI_URL)
-            dom.waitForTabComplete(14_000L, "meta.ai")
+            val loaded = dom.waitForMetaChallengeAndLoad(timeoutMs = if (loadTry == 0) 28_000L else 36_000L)
+            if (!loaded) {
+                recordLog("Meta AI still downloading or checking browser — waiting for Log in...")
+            }
             val ready = dom.waitForElement(
-                listOf("Log in", "Login", "Sign in", "a[href*=\"auth.meta.com\"]", "a[href*=\"login\"]", "Sign up"),
-                if (loadTry == 0) 11_000L else 16_000L,
+                targets = listOf("Log in", "Login", "Sign in", "a[href*=\"auth.meta.com\"]", "a[href*=\"login\"]", "Sign up"),
+                timeoutMs = if (loadTry == 0) 18_000L else 24_000L,
+                autoScroll = true,
+                pollIntervalMs = 260L,
             )
             if (ready != null) {
                 onContentReadyUpdated(true)
+                controller.flushCookies()
                 recordLog("Loaded meta.ai ($ready).")
                 return
             }
             if (loadTry == 0) {
-                recordLog("Retrying meta.ai load...")
-                controller.wipeSession(clearHttpCache = false, loadBlank = false)
+                // CRITICAL: Do NOT wipe cookies on retry — wiping destroys Meta's `rd_challenge`
+                // cookie earned from `/__rd_verify_` and traps the tab in an infinite white 403 loop.
+                recordLog("Retrying meta.ai load (keeping verification cookie)...")
+                controller.reload()
+                dom.interruptibleDelay(400L)
             }
         }
         throw IllegalStateException("meta.ai Log in / Sign up controls did not render")
