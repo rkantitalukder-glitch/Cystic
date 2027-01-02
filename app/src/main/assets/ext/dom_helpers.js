@@ -978,12 +978,14 @@
       const returnedToContactInfo = !hasTelInput &&
         (curLower.includes("contact_points") || /add new contact info|manage your contact info/.test(bodyLower)) &&
         /contact info|add new contact info|manage your contact info|mobile number added|phone number added/.test(bodyLower);
+      const onAccountsCenterHome = !hasTelInput &&
+        /manage your settings across your profiles|meta security checkup|recommended actions|more from meta|ai glasses/.test(bodyLower);
       const err = ["enter a valid","invalid phone","invalid mobile","invalid number","already in use","try again","unable to","something went wrong"].find((p) => bodyLower.includes(p)) || "";
       const hasEnabledNextBtn = queryDeep('button, [role="button"], input[type="submit"]').filter(isVisible).some((b) => isEnabled(b) && /next|continue|save/.test(getLabel(b)));
       return {
         url: curUrl,
         urlChanged,
-        hasTelInput, onConfirmScreen, returnedToContactInfo,
+        hasTelInput, onConfirmScreen, returnedToContactInfo, onAccountsCenterHome,
         movedOff: onConfirmScreen || (!hasTelInput && returnedToContactInfo),
         hasEnabledNextBtn,
         hasError: Boolean(hasTelInput && err), errorText: err,

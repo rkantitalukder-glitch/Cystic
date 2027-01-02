@@ -1361,6 +1361,8 @@ class TabAutomationEngine(
         val deadline = System.currentTimeMillis() + 20_000L
         var lastClickAt = System.currentTimeMillis()
         var retriedSave = false
+        var homeStableCount = 0
+        var urlMovedStableCount = 0
         while (System.currentTimeMillis() < deadline) {
             if (!isRunningFlag || runToken != ctx.token) throw IllegalStateException("Aborted")
             if (isContactPhoneAlreadyListed(ctx)) return
@@ -1371,6 +1373,8 @@ class TabAutomationEngine(
                 return
             }
             if (st.optBoolean("hasError")) {
+                homeStableCount = 0
+                urlMovedStableCount = 0
                 val errText = st.optString("errorText")
                 if (errText.contains("already", ignoreCase = true) || isContactPhoneAlreadyListed(ctx)) {
                     ctx.contactPhoneAdded = true
@@ -1379,9 +1383,34 @@ class TabAutomationEngine(
                 }
                 throw IllegalStateException("Contact phone error: $errText")
             }
-            if (!st.optBoolean("isLoading") && !retriedSave &&
+            val hasTelInput = st.optBoolean("hasTelInput")
+            val isLoading = st.optBoolean("isLoading")
+            if (!hasTelInput && !isLoading && st.optBoolean("onAccountsCenterHome")) {
+                homeStableCount += 1
+                if (homeStableCount >= 2) {
+                    ctx.contactPhoneAdded = true
+                    recordLog("Redirected to Accounts Center Home after phone submit — continuing immediately.")
+                    return
+                }
+            } else {
+                homeStableCount = 0
+            }
+            val curUrl = st.optString("url")
+            if (!hasTelInput && !isLoading && st.optBoolean("urlChanged") &&
+                curUrl.contains("accountscenter.meta.com", ignoreCase = true)
+            ) {
+                urlMovedStableCount += 1
+                if (urlMovedStableCount >= 3) {
+                    ctx.contactPhoneAdded = true
+                    recordLog("Moved to Accounts Center after phone submit — continuing immediately.")
+                    return
+                }
+            } else {
+                urlMovedStableCount = 0
+            }
+            if (!isLoading && !retriedSave &&
                 System.currentTimeMillis() - lastClickAt >= 3000L &&
-                st.optBoolean("hasTelInput") && st.optBoolean("hasEnabledNextBtn")
+                hasTelInput && st.optBoolean("hasEnabledNextBtn")
             ) {
                 retriedSave = true
                 lastClickAt = System.currentTimeMillis()
