@@ -78,14 +78,21 @@ jobs:
           retention-days: 30
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: latest
-          name: "Meta Auto Pro (Latest Build)"
-          body: |
-            Automated APK build from commit `${{ github.sha }}`.
-            Download `Meta-Auto-Pro.apk` below to install on Android.
-          files: Meta-Auto-Pro.apk
-          make_latest: "true"
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          RELEASE_BODY="Automated APK build from commit \`${{ github.sha }}\`.
+          Download \`Meta-Auto-Pro.apk\` below to install on Android."
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest Meta-Auto-Pro.apk --clobber
+            gh release edit latest \
+              --title "Meta Auto Pro (Latest Build)" \
+              --notes "$RELEASE_BODY" \
+              --latest
+          else
+            gh release create latest Meta-Auto-Pro.apk \
+              --target "${{ github.sha }}" \
+              --title "Meta Auto Pro (Latest Build)" \
+              --notes "$RELEASE_BODY" \
+              --latest
+          fi
