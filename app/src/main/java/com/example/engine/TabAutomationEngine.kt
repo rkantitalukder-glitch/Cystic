@@ -1249,15 +1249,18 @@ class TabAutomationEngine(
         val deadline = System.currentTimeMillis() + 14_000L
         while (System.currentTimeMillis() < deadline) {
             if (!isRunningFlag || runToken != ctx.token) throw IllegalStateException("Aborted")
-            if (dom.waitForElement(confirmTargets, 150L, autoScroll = false) != null) return
             val subState = dom.getContactPhoneSubmitState(initialUrl)
+            if (subState.optBoolean("hasError")) {
+                throw IllegalStateException("2FA phone error: ${subState.optString("errorText")}")
+            }
+            val hasTelInput = subState.optBoolean("hasTelInput")
             if (subState.optBoolean("onConfirmScreen") ||
-                (!subState.optBoolean("hasTelInput") && !subState.optBoolean("isLoading") && subState.optBoolean("urlChanged"))
+                (!hasTelInput && !subState.optBoolean("isLoading") && subState.optBoolean("urlChanged"))
             ) {
                 return
             }
-            if (subState.optBoolean("hasError")) {
-                throw IllegalStateException("2FA phone error: ${subState.optString("errorText")}")
+            if (!hasTelInput && dom.waitForElement(confirmTargets, 150L, autoScroll = false) != null) {
+                return
             }
             dom.interruptibleDelay(180L)
         }

@@ -1,6 +1,8 @@
 package com.example.engine
 
 import com.example.model.Country2Fa
+import com.google.i18n.phonenumbers.PhoneNumberUtil
+import com.google.i18n.phonenumbers.PhoneNumberUtil.PhoneNumberType
 import java.security.SecureRandom
 import java.util.Collections
 import java.util.Locale
@@ -116,15 +118,16 @@ object PhoneAndIdentityGenerator {
     }
 
     fun generatePhoneNumberForCountry(country: Country2Fa): String {
-        return when (country.code.uppercase(Locale.US)) {
+        val region = country.code.uppercase(Locale.US)
+        when (region) {
             "US" -> {
                 val area = US_AREA_CODES[rng.nextInt(US_AREA_CODES.size)]
                 var exchange = "${randomInt(2, 9)}${randomInt(0, 9)}${randomInt(0, 9)}"
                 if (exchange == "555" || exchange.endsWith("11")) {
                     exchange = "${randomInt(2, 9)}${randomInt(2, 8)}${randomInt(2, 9)}"
                 }
-                val subscriber = randomInt(1000, 9999).toString()
-                "$area$exchange$subscriber"
+                val candidate = "$area$exchange${randomInt(1000, 9999)}"
+                if (isValidForRegion(candidate, region)) return candidate
             }
 
             "CA" -> {
@@ -133,106 +136,116 @@ object PhoneAndIdentityGenerator {
                 if (exchange == "555" || exchange.endsWith("11")) {
                     exchange = "${randomInt(2, 9)}${randomInt(2, 8)}${randomInt(2, 9)}"
                 }
-                val subscriber = randomInt(1000, 9999).toString()
-                "$area$exchange$subscriber"
+                val candidate = "$area$exchange${randomInt(1000, 9999)}"
+                if (isValidForRegion(candidate, region)) return candidate
             }
 
             "JP" -> {
-                val prefix = JP_PREFIXES[rng.nextInt(JP_PREFIXES.size)]
-                "$prefix${randomInt(10000000, 99999999)}"
+                repeat(10) {
+                    val prefix = JP_PREFIXES[rng.nextInt(JP_PREFIXES.size)]
+                    val candidate = "$prefix${randomInt(10000000, 99999999)}"
+                    if (isValidForRegion(candidate, region)) return candidate
+                }
             }
 
-            "BD" -> "019${randomInt(10000000, 99999999)}"
-
-            // Major global mobile plans (national format, digits only)
-            "GB" -> "7${randomInt(4, 9)}${randomDigits(8)}"
-            "IN" -> "${randomInt(6, 9)}${randomDigits(9)}"
-            "PK" -> "3${randomInt(0, 4)}${randomDigits(8)}"
-            "ID" -> "8${randomInt(1, 5)}${randomDigits(8)}"
-            "PH" -> "9${randomInt(1, 9)}${randomDigits(8)}"
-            "NG" -> "${listOf("70", "80", "81", "90", "91")[rng.nextInt(5)]}${randomDigits(8)}"
-            "EG" -> "1${listOf("0", "1", "2", "5")[rng.nextInt(4)]}${randomDigits(8)}"
-            "TR" -> "5${randomInt(0, 5)}${randomDigits(8)}"
-            "DE" -> "1${listOf("5", "6", "7")[rng.nextInt(3)]}${randomDigits(9)}"
-            "FR" -> "${listOf("6", "7")[rng.nextInt(2)]}${randomDigits(8)}"
-            "IT" -> "3${randomInt(2, 9)}${randomDigits(8)}"
-            "ES" -> "${listOf("6", "7")[rng.nextInt(2)]}${randomDigits(8)}"
-            "BR" -> "${listOf("11", "21", "31", "41", "51", "71", "81")[rng.nextInt(7)]}9${randomDigits(8)}"
-            "MX" -> "${listOf("55", "33", "81", "22", "44")[rng.nextInt(5)]}${randomDigits(8)}"
-            "AU" -> "4${randomDigits(8)}"
-            "NZ" -> "2${listOf("1", "2", "7")[rng.nextInt(3)]}${randomDigits(7)}"
-            "SG" -> "${listOf("8", "9")[rng.nextInt(2)]}${randomDigits(7)}"
-            "MY" -> "1${listOf("1", "2", "3", "4", "6", "7", "8", "9")[rng.nextInt(8)]}${randomDigits(7)}"
-            "TH" -> "${listOf("6", "8", "9")[rng.nextInt(3)]}${randomDigits(8)}"
-            "VN" -> "${listOf("3", "5", "7", "8", "9")[rng.nextInt(5)]}${randomDigits(8)}"
-            "KR" -> "10${randomDigits(8)}"
-            "CN" -> "1${listOf("3", "5", "7", "8", "9")[rng.nextInt(5)]}${randomDigits(9)}"
-            "RU", "KZ" -> "9${randomDigits(9)}"
-            "SA" -> "5${randomInt(0, 9)}${randomDigits(7)}"
-            "AE" -> "5${listOf("0", "2", "4", "5", "6", "8")[rng.nextInt(6)]}${randomDigits(7)}"
-            "QA" -> "${listOf("3", "5", "6", "7")[rng.nextInt(4)]}${randomDigits(7)}"
-            "KW" -> "${listOf("5", "6", "9")[rng.nextInt(3)]}${randomDigits(7)}"
-            "OM" -> "${listOf("7", "9")[rng.nextInt(2)]}${randomDigits(7)}"
-            "BH" -> "3${randomDigits(7)}"
-            "ZA" -> "${listOf("6", "7", "8")[rng.nextInt(3)]}${randomDigits(8)}"
-            "KE" -> "7${randomDigits(8)}"
-            "GH" -> "${listOf("20", "24", "26", "50", "54", "55")[rng.nextInt(6)]}${randomDigits(7)}"
-            "AR" -> "911${randomDigits(8)}"
-            "CO" -> "3${randomInt(0, 2)}${randomDigits(8)}"
-            "CL" -> "9${randomDigits(8)}"
-            "PE" -> "9${randomDigits(8)}"
-            "PL" -> "${listOf("5", "6", "7", "8")[rng.nextInt(4)]}${randomDigits(8)}"
-            "NL" -> "6${randomDigits(8)}"
-            "BE" -> "4${randomInt(5, 9)}${randomDigits(7)}"
-            "SE" -> "7${listOf("0", "2", "3", "6", "9")[rng.nextInt(5)]}${randomDigits(7)}"
-            "NO" -> "${listOf("4", "9")[rng.nextInt(2)]}${randomDigits(7)}"
-            "DK" -> "${randomInt(2, 9)}${randomDigits(7)}"
-            "FI" -> "${listOf("4", "5")[rng.nextInt(2)]}${randomDigits(8)}"
-            "CH" -> "7${listOf("5", "6", "7", "8", "9")[rng.nextInt(5)]}${randomDigits(7)}"
-            "AT" -> "6${listOf("50", "60", "64", "76", "77", "80", "99")[rng.nextInt(7)]}${randomDigits(7)}"
-            "PT" -> "9${listOf("1", "2", "3", "6")[rng.nextInt(4)]}${randomDigits(7)}"
-            "GR" -> "69${randomDigits(8)}"
-            "RO" -> "7${randomDigits(8)}"
-            "CZ" -> "${listOf("6", "7")[rng.nextInt(2)]}${randomDigits(8)}"
-            "HU" -> "${listOf("20", "30", "70")[rng.nextInt(3)]}${randomDigits(7)}"
-            "UA" -> "${listOf("50", "63", "66", "67", "68", "93", "95", "97", "99")[rng.nextInt(9)]}${randomDigits(7)}"
-            "NP" -> "98${randomDigits(8)}"
-            "LK" -> "7${randomInt(0, 8)}${randomDigits(7)}"
-            "MM" -> "9${randomDigits(8)}"
-            "KH" -> "${listOf("1", "7", "8", "9")[rng.nextInt(4)]}${randomDigits(8)}"
-            "TW" -> "9${randomDigits(8)}"
-            "HK" -> "${listOf("5", "6", "9")[rng.nextInt(3)]}${randomDigits(7)}"
-            "MO" -> "6${randomDigits(7)}"
-            "IL" -> "5${randomInt(0, 8)}${randomDigits(7)}"
-            "JO" -> "7${listOf("7", "8", "9")[rng.nextInt(3)]}${randomDigits(7)}"
-            "IQ" -> "7${listOf("5", "7", "8", "9")[rng.nextInt(4)]}${randomDigits(8)}"
-            "IR" -> "9${randomDigits(9)}"
-            "MA" -> "${listOf("6", "7")[rng.nextInt(2)]}${randomDigits(8)}"
-            "DZ" -> "${listOf("5", "6", "7")[rng.nextInt(3)]}${randomDigits(8)}"
-            "TN" -> "${listOf("2", "5", "9")[rng.nextInt(3)]}${randomDigits(7)}"
-            "IE" -> "8${listOf("3", "5", "6", "7", "9")[rng.nextInt(5)]}${randomDigits(7)}"
-            "UZ" -> "9${randomInt(0, 9)}${randomDigits(7)}"
-            "AZ" -> "${listOf("50", "51", "55", "70", "77")[rng.nextInt(5)]}${randomDigits(7)}"
-            "GE" -> "5${randomDigits(8)}"
-            "BY" -> "${listOf("25", "29", "33", "44")[rng.nextInt(4)]}${randomDigits(7)}"
-            "ET" -> "9${randomDigits(8)}"
-            "TZ" -> "${listOf("6", "7")[rng.nextInt(2)]}${randomDigits(8)}"
-            "UG" -> "7${randomDigits(8)}"
-            "SN" -> "7${listOf("0", "6", "7", "8")[rng.nextInt(4)]}${randomDigits(7)}"
-            "CM" -> "6${randomDigits(8)}"
-            "CI" -> "0${listOf("1", "5", "7")[rng.nextInt(3)]}${randomDigits(8)}"
-
-            // Clean global fallback for all remaining ISO territories (10-digit for +1 NANP, 9-digit otherwise)
-            else -> {
-                if (country.dialCode == "+1") {
-                    "${randomInt(2, 9)}${randomDigits(2)}${randomInt(2, 9)}${randomDigits(6)}"
-                } else {
-                    val len = if (country.dialCode.length >= 4) 8 else 9
-                    "${randomInt(2, 9)}${randomDigits(len - 1)}"
+            "BD" -> {
+                repeat(10) {
+                    val candidate = "019${randomInt(10000000, 99999999)}"
+                    if (isValidForRegion(candidate, region)) return candidate
                 }
             }
         }
+
+        return generateValidWithLibPhoneNumber(region, country.dialCode)
     }
+
+    private fun generateValidWithLibPhoneNumber(region: String, dialCode: String): String {
+        val util = phoneUtil
+        val example = util.getExampleNumberForType(region, PhoneNumberType.MOBILE)
+            ?: util.getExampleNumberForType(region, PhoneNumberType.FIXED_LINE_OR_MOBILE)
+            ?: util.getExampleNumberForType(region, PhoneNumberType.FIXED_LINE)
+            ?: util.getExampleNumber(region)
+
+        if (example != null) {
+            val baseNsn = util.getNationalSignificantNumber(example)
+            val len = baseNsn.length
+            val minPrefix = when {
+                len >= 10 -> 4
+                len >= 9 -> 3
+                len >= 7 -> 2
+                else -> 1
+            }.coerceAtMost((len - 1).coerceAtLeast(1))
+
+            // Prefer randomizing more trailing digits while keeping carrier/mobile prefix intact.
+            for (prefixLen in minPrefix until len) {
+                val prefix = baseNsn.substring(0, prefixLen)
+                val tailLen = len - prefixLen
+                repeat(18) {
+                    val candidate = prefix + randomDigits(tailLen)
+                    if (candidate != baseNsn && !isTrivialTail(candidate.substring(prefixLen))) {
+                        if (isValidPreferredType(candidate, region)) {
+                            return candidate
+                        }
+                    }
+                }
+            }
+
+            // Relax trivial-tail / non-example check if a region has very tight number blocks.
+            for (prefixLen in (len - 1) downTo minPrefix) {
+                val prefix = baseNsn.substring(0, prefixLen)
+                val tailLen = len - prefixLen
+                repeat(10) {
+                    val candidate = prefix + randomDigits(tailLen)
+                    if (isValidForRegion(candidate, region)) {
+                        return candidate
+                    }
+                }
+            }
+
+            // Guaranteed valid fallback from libphonenumber's official example number.
+            if (isValidForRegion(baseNsn, region)) {
+                return baseNsn
+            }
+        }
+
+        // Last-resort fallback only if a territory has no metadata in libphonenumber.
+        val fallbackDigits = if (dialCode == "+1") {
+            "${randomInt(2, 9)}${randomDigits(2)}${randomInt(2, 9)}${randomDigits(6)}"
+        } else {
+            val len = if (dialCode.length >= 4) 8 else 9
+            "${randomInt(2, 9)}${randomDigits(len - 1)}"
+        }
+        return fallbackDigits
+    }
+
+    private fun isValidPreferredType(digits: String, region: String): Boolean {
+        return try {
+            val parsed = phoneUtil.parse(digits, region)
+            if (!phoneUtil.isValidNumberForRegion(parsed, region)) return false
+            val type = phoneUtil.getNumberType(parsed)
+            type == PhoneNumberType.MOBILE ||
+                type == PhoneNumberType.FIXED_LINE_OR_MOBILE ||
+                type == PhoneNumberType.FIXED_LINE
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun isValidForRegion(digits: String, region: String): Boolean {
+        return try {
+            val parsed = phoneUtil.parse(digits, region)
+            phoneUtil.isValidNumberForRegion(parsed, region)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun isTrivialTail(tail: String): Boolean {
+        if (tail.length < 4) return false
+        return tail.all { it == tail[0] }
+    }
+
+    private val phoneUtil: PhoneNumberUtil by lazy { PhoneNumberUtil.getInstance() }
 
     private fun randomDigits(count: Int): String = buildString(count) {
         repeat(count) { append(rng.nextInt(10)) }

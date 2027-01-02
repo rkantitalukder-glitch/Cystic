@@ -118,12 +118,27 @@ class MaildropAndCountryTest {
 
     @Test
     fun phoneGeneratorProducesValidDigitsForEveryCountry() {
+        val phoneUtil = com.google.i18n.phonenumbers.PhoneNumberUtil.getInstance()
+        val failures = mutableListOf<String>()
+
         for (country in Country2Fa.entries) {
-            val phone = PhoneAndIdentityGenerator.generatePhoneNumberForCountry(country)
-            assertNotNull(phone)
-            assertTrue("Phone for ${country.code} must be digits only: $phone", phone.all { it.isDigit() })
-            assertTrue("Phone length for ${country.code} out of range: $phone", phone.length in 7..12)
+            repeat(5) { sample ->
+                val phone = PhoneAndIdentityGenerator.generatePhoneNumberForCountry(country)
+                if (!phone.all { it.isDigit() }) {
+                    failures.add("${country.code} sample #$sample non-digit: $phone")
+                    return@repeat
+                }
+                val parsed = runCatching { phoneUtil.parse(phone, country.code) }.getOrNull()
+                if (parsed == null || !phoneUtil.isValidNumberForRegion(parsed, country.code)) {
+                    failures.add("${country.code} (${country.dialCode}) sample #$sample invalid: $phone")
+                }
+            }
         }
+
+        assertTrue(
+            "Invalid generated numbers (${failures.size}):\n${failures.take(30).joinToString("\n")}",
+            failures.isEmpty(),
+        )
 
         assertEquals(10, PhoneAndIdentityGenerator.generatePhoneNumberForCountry(Country2Fa.US).length)
         assertEquals(10, PhoneAndIdentityGenerator.generatePhoneNumberForCountry(Country2Fa.CA).length)
@@ -131,6 +146,10 @@ class MaildropAndCountryTest {
         assertEquals(10, PhoneAndIdentityGenerator.generatePhoneNumberForCountry(Country2Fa.JP).length)
         assertTrue(PhoneAndIdentityGenerator.generatePhoneNumberForCountry(Country2Fa.normalize("GB")).startsWith("7"))
         assertTrue(PhoneAndIdentityGenerator.generatePhoneNumberForCountry(Country2Fa.normalize("BD")).startsWith("019"))
+        // Regression test for reported Zimbabwe (+263) invalid 8-digit fallback (e.g. 97782994)
+        val zw = PhoneAndIdentityGenerator.generatePhoneNumberForCountry(Country2Fa.normalize("ZW"))
+        assertEquals("Zimbabwe national mobile number must be 9 digits: $zw", 9, zw.length)
+        assertTrue("Zimbabwe mobile number must start with 7: $zw", zw.startsWith("7"))
     }
 
     @Test
