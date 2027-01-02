@@ -654,6 +654,7 @@ class TabAutomationEngine(
                     excludeIds = ctx.preMetaMailIds + ctx.metaMailExcludeIds,
                     excludeCodes = ctx.triedMetaCodes,
                     shouldAbort = { !isRunningFlag || runToken != ctx.token },
+                    onStatus = { statusMsg -> recordLog(statusMsg) },
                 ) ?: throw IllegalStateException("Meta OTP not received within 120s")
                 ctx.metaOtpCode = code
                 recordLog("Received Meta OTP: $code")

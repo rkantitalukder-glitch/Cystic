@@ -1137,54 +1137,132 @@
       return { matched: false, hasPicker: cur.hasPicker, current: "", mode: cur.mode || "" };
     },
 
+    __findActiveCountryDialog() {
+      const dialogs = queryDeep('[role="dialog"], [role="listbox"], [aria-modal="true"]').filter(isVisible);
+      if (dialogs.length > 0) {
+        let best = null;
+        let bestScore = -1;
+        for (let i = 0; i < dialogs.length; i++) {
+          const d = dialogs[i];
+          const txt = ((d.innerText || d.textContent || "")).toLowerCase();
+          let s = i * 5; // prefer later (topmost/innermost) portal dialogs
+          if (txt.includes("select your country") || txt.includes("choose your country") || txt.includes("select country")) s += 200;
+          const dialMatches = txt.match(/\(\+\d{1,4}\)/g);
+          if (dialMatches && dialMatches.length >= 2) s += 150 + Math.min(50, dialMatches.length * 5);
+          if (txt.includes("save") && txt.includes("(+")) s += 40;
+          if (d.querySelector && d.querySelector('input[type="radio"], [role="radio"]')) s += 30;
+          if (s > bestScore) { bestScore = s; best = d; }
+        }
+        if (best) return best;
+      }
+      return document.body;
+    },
+
+    __findCountryModalScrollable(dialog) {
+      if (!dialog) return null;
+      const all = Array.from(dialog.querySelectorAll("div, ul, section, main, [role='list'], [role='listbox'], [role='radiogroup']"));
+      if (dialog !== document.body && dialog !== document.documentElement) all.unshift(dialog);
+      let best = null;
+      let bestGap = 16;
+      for (const el of all) {
+        const gap = (el.scrollHeight || 0) - (el.clientHeight || 0);
+        if (gap <= 16) continue;
+        const st = window.getComputedStyle(el);
+        const ov = (st.overflowY || st.overflow || "").toLowerCase();
+        const isScrollableStyle = /auto|scroll|overlay/.test(ov);
+        const score = isScrollableStyle ? gap + 5000 : gap;
+        if (score > bestGap) {
+          bestGap = score;
+          best = el;
+        }
+      }
+      // Fallback: walk up from any visible radio / "(+XX)" row
+      if (!best) {
+        const sample = Array.from(dialog.querySelectorAll('label, [role="radio"], [role="option"], input[type="radio"], span, div'))
+          .find((el) => /\(\+\d{1,4}\)/.test(getLabel(el)));
+        let cur = sample ? sample.parentElement : null;
+        while (cur && cur !== document.documentElement) {
+          if ((cur.scrollHeight || 0) > (cur.clientHeight || 0) + 16) {
+            best = cur;
+            break;
+          }
+          cur = cur.parentElement;
+        }
+      }
+      return best;
+    },
+
+    clickCountryModalSave() {
+      const dialog = this.__findActiveCountryDialog();
+      const saveBtns = Array.from(dialog.querySelectorAll('button, [role="button"], input[type="submit"]'))
+        .filter((b) => isVisible(b) && isEnabled(b) && /^(save|done|confirm|select|ok)$/.test(getLabel(b)));
+      if (saveBtns.length > 0) {
+        dispatchFullClick(saveBtns[saveBtns.length - 1]);
+        return { clicked: true, label: getLabel(saveBtns[saveBtns.length - 1]), dialogStillOpen: dialog !== document.body };
+      }
+      return { clicked: false, dialogStillOpen: dialog !== document.body && ((dialog.innerText || "").toLowerCase().includes("select your country")) };
+    },
+
     pickCountryInModal(cfg) {
       const { searchTerm, aliases, matchesExact, matchesLoose, matchesDialOnly, isSharedDial } = this.__buildCountryMatcher(cfg);
-      const dialog = document.querySelector('[role="dialog"], [role="listbox"], [aria-modal="true"]') || document.body;
+      const dialog = this.__findActiveCountryDialog();
+      const allowWrapToTop = Boolean(cfg && cfg.allowWrapToTop);
 
-      // Always prefer narrowing virtualized React country modals using the search box first
       const searchInp = Array.from(dialog.querySelectorAll('input[type="search"], input[type="text"], input[placeholder*="search" i], input[aria-label*="search" i], input[role="combobox"]'))
         .find((el) => isVisible(el) && !el.disabled && !el.readOnly);
 
-      const getRows = () =>
-        Array.from(dialog.querySelectorAll('label, [role="radio"], [role="option"], [role="button"], button, li, div[tabindex="0"]'))
-          .filter((el) => {
-            if (!isVisible(el) || !isEnabled(el)) return false;
-            const l = getLabel(el);
-            if (!l || l.length > 72) return false;
-            if (/^(save|done|confirm|select|ok|cancel|close|back|next|continue)$/.test(l)) return false;
-            return true;
-          });
-
-      const pickFromRows = (rows) => {
-        const scored = [];
-        for (const el of rows) {
-          const l = getLabel(el);
-          let score = 0;
-          if (matchesExact(l)) score = 100;
-          else if (matchesLoose(l)) score = 70;
-          else if (!isSharedDial && matchesDialOnly(l)) score = 40;
-          if (score === 0) continue;
-          if (/\(?\+\d{1,4}\)?/.test(l)) score += 15;
-          if (el.getAttribute("role") === "radio" || el.getAttribute("role") === "option" || el.tagName === "LABEL" || el.tagName === "LI") score += 10;
-          // Prefer smaller, tighter row elements over large wrapper divs
-          score -= Math.min(20, Math.floor(l.length / 6));
-          scored.push({ el, score, label: l });
+      const isRenderedInDialog = (el) => {
+        if (!el) return false;
+        let cur = el;
+        while (cur && cur !== dialog && cur.nodeType === 1) {
+          const st = window.getComputedStyle(cur);
+          if (st.display === "none" || st.visibility === "hidden" || st.visibility === "collapse") return false;
+          cur = cur.parentElement;
         }
-        scored.sort((a, b) => b.score - a.score);
-        return scored[0] || null;
+        return true;
       };
 
-      const rowsBefore = getRows();
-      const hitBefore = pickFromRows(rowsBefore);
-      if (hitBefore) {
-        const clickable = hitBefore.el.closest('[role="radio"], [role="option"], label, li, button, [role="button"]') || hitBefore.el;
-        dispatchFullClick(clickable);
-        const saveBtn = Array.from(dialog.querySelectorAll('button, [role="button"]'))
-          .find((b) => isVisible(b) && isEnabled(b) && /^(save|done|confirm|select|ok)$/.test(getLabel(b)));
-        if (saveBtn) {
-          dispatchFullClick(saveBtn);
+      const rawRows = Array.from(dialog.querySelectorAll('label, [role="radio"], [role="option"], [role="button"], button, li, div[tabindex="0"], div, span'))
+        .filter((el) => {
+          if (!isRenderedInDialog(el) || el.disabled) return false;
+          const l = getLabel(el);
+          if (!l || l.length < 4 || l.length > 68) return false;
+          if (/^(save|done|confirm|select|ok|cancel|close|back|next|continue|select your country|choose your country)$/.test(l)) return false;
+          return true;
+        });
+
+      const scored = [];
+      for (const el of rawRows) {
+        const l = getLabel(el);
+        let score = 0;
+        if (matchesExact(l)) score = 120;
+        else if (matchesLoose(l)) score = 75;
+        else if (!isSharedDial && matchesDialOnly(l)) score = 45;
+        if (score === 0) continue;
+        if (/\(?\+\d{1,4}\)?/.test(l)) score += 20;
+        const tag = (el.tagName || "").toUpperCase();
+        const role = (el.getAttribute("role") || "").toLowerCase();
+        if (role === "radio" || role === "option" || tag === "LABEL" || tag === "LI") score += 18;
+        if (el.querySelector && el.querySelector('input[type="radio"], [role="radio"]')) score += 15;
+        score -= Math.min(25, Math.floor(l.length / 5));
+        scored.push({ el, score, label: l });
+      }
+      scored.sort((a, b) => b.score - a.score);
+      const hit = scored[0] || null;
+
+      if (hit) {
+        const row = hit.el.closest('label, [role="radio"], [role="option"], li, [role="button"], button, div[tabindex="0"]') || hit.el;
+        try { row.scrollIntoView({ block: "center", behavior: "instant" }); } catch {}
+        // Prefer clicking inner radio input when present so React reliably fires onChange
+        const radioInput = (row.matches && row.matches('input[type="radio"]')) ? row
+          : (row.querySelector ? row.querySelector('input[type="radio"], [role="radio"]') : null);
+        dispatchFullClick(row);
+        if (radioInput && radioInput !== row && radioInput.checked !== true && radioInput.getAttribute("aria-checked") !== "true") {
+          dispatchFullClick(radioInput);
         }
-        return { ok: true, selected: true, label: hitBefore.label };
+        const hasSaveBtn = Array.from(dialog.querySelectorAll('button, [role="button"], input[type="submit"]'))
+          .some((b) => isVisible(b) && /^(save|done|confirm|select|ok)$/.test(getLabel(b)));
+        return { ok: true, selected: true, clickedRow: true, label: hit.label, hasSaveBtn };
       }
 
       if (searchInp) {
@@ -1197,7 +1275,35 @@
         }
       }
 
-      return { ok: false, selected: false, rowCount: rowsBefore.length };
+      // No search box (Meta Accounts Center "Select your country" modal): scroll the modal list down
+      const scroller = this.__findCountryModalScrollable(dialog);
+      if (scroller) {
+        const prevTop = scroller.scrollTop || 0;
+        const maxTop = Math.max(0, (scroller.scrollHeight || 0) - (scroller.clientHeight || 0));
+        const step = Math.max(240, Math.round((scroller.clientHeight || 360) * 0.72));
+        if (prevTop < maxTop - 4) {
+          const nextTop = Math.min(maxTop, prevTop + step);
+          scroller.scrollTop = nextTop;
+          try { scroller.dispatchEvent(new Event("scroll", { bubbles: true })); } catch {}
+          return {
+            ok: false,
+            scrolled: true,
+            moved: scroller.scrollTop !== prevTop,
+            scrollTop: scroller.scrollTop,
+            maxTop,
+            atBottom: scroller.scrollTop >= maxTop - 4,
+            rowCount: rawRows.length,
+          };
+        }
+        if (allowWrapToTop && prevTop > 0) {
+          scroller.scrollTop = 0;
+          try { scroller.dispatchEvent(new Event("scroll", { bubbles: true })); } catch {}
+          return { ok: false, scrolled: true, wrappedToTop: true, scrollTop: 0, maxTop };
+        }
+        return { ok: false, scrolled: false, atBottom: true, scrollTop: prevTop, maxTop, rowCount: rawRows.length };
+      }
+
+      return { ok: false, selected: false, rowCount: rawRows.length, hasScroller: false };
     },
 
     __normalizeCountryText(raw) {

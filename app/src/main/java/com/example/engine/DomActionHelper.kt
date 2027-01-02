@@ -468,25 +468,59 @@ class DomActionHelper(
             interruptibleDelay(280L)
             var picked = false
             var pickedLabel = ""
-            for (attempt in 0 until 8) {
+            var needsSave = false
+            var wrappedOnce = false
+            var stuckAtBottomCount = 0
+            for (attempt in 0 until 45) {
                 if (isAborted()) {
                     return CountryPickResult(hasPicker = true, selected = false, verified = false)
                 }
+                val attemptCfg = JSONObject(cfg.toString()).put("allowWrapToTop", !wrappedOnce)
                 val pickRes = controller.evalJsonObject(
-                    "window.__MetaAutoDom && window.__MetaAutoDom.pickCountryInModal($cfg)"
+                    "window.__MetaAutoDom && window.__MetaAutoDom.pickCountryInModal($attemptCfg)"
                 )
                 if (pickRes?.optBoolean("selected", false) == true) {
                     picked = true
                     pickedLabel = pickRes.optString("label", "")
+                    needsSave = pickRes.optBoolean("hasSaveBtn", false)
                     break
                 }
-                interruptibleDelay(if (pickRes?.optBoolean("typedSearch", false) == true) 360L else 220L)
+                if (pickRes?.optBoolean("wrappedToTop", false) == true) {
+                    wrappedOnce = true
+                    interruptibleDelay(200L)
+                    continue
+                }
+                if (pickRes?.optBoolean("atBottom", false) == true && wrappedOnce) {
+                    stuckAtBottomCount++
+                    if (stuckAtBottomCount >= 2) break
+                }
+                val waitMs = when {
+                    pickRes?.optBoolean("typedSearch", false) == true -> 340L
+                    pickRes?.optBoolean("scrolled", false) == true -> 140L
+                    else -> 200L
+                }
+                interruptibleDelay(waitMs)
             }
             if (picked) {
-                interruptibleDelay(300L)
+                // Give React a moment to mark the radio button selected & enable the Save button
+                interruptibleDelay(180L)
+                if (needsSave) {
+                    for (saveTry in 0 until 3) {
+                        val saveRes = controller.evalJsonObject(
+                            "window.__MetaAutoDom && window.__MetaAutoDom.clickCountryModalSave()"
+                        )
+                        if (saveRes?.optBoolean("clicked", false) == true) break
+                        interruptibleDelay(160L)
+                    }
+                } else {
+                    // Fallback save attempt in case Save button appeared after clicking row
+                    controller.evalJsonObject("window.__MetaAutoDom && window.__MetaAutoDom.clickCountryModalSave()")
+                }
+
+                interruptibleDelay(280L)
                 var verified = false
                 var currentLabel = pickedLabel
-                for (check in 0 until 4) {
+                for (check in 0 until 5) {
                     if (isAborted()) break
                     val verifyRes = controller.evalJsonObject(
                         "window.__MetaAutoDom && window.__MetaAutoDom.verifyPhoneCountrySelected($cfg)"
@@ -496,7 +530,7 @@ class DomActionHelper(
                         currentLabel = verifyRes.optString("current", pickedLabel)
                         break
                     }
-                    interruptibleDelay(180L)
+                    interruptibleDelay(200L)
                 }
                 return CountryPickResult(
                     hasPicker = true,

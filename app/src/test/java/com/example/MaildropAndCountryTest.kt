@@ -45,6 +45,14 @@ class MaildropAndCountryTest {
                 html = null,
             )
         )
+        assertEquals(
+            "839204",
+            MaildropClient.extractOtpCode(
+                subject = "Copyright 2027",
+                data = "Meta 2027 notice 839204",
+                html = null,
+            )
+        )
         assertNull(
             MaildropClient.extractOtpCode(
                 subject = "Welcome",

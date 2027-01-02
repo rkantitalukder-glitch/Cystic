@@ -36,9 +36,14 @@ class MaildropClient(val tabLabel: String) {
     @Volatile
     private var mailboxName: String = ""
 
+    @Volatile
+    var lastDiagnostic: String = ""
+        private set
+
     fun resetSession() {
         mailboxEmail = ""
         mailboxName = ""
+        lastDiagnostic = ""
     }
 
     data class InboxItem(
@@ -73,17 +78,34 @@ class MaildropClient(val tabLabel: String) {
             .post(body.toRequestBody(JSON_MEDIA_TYPE))
             .header("Content-Type", "application/json")
             .header("Accept", "application/json")
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36")
+            .header("Origin", "https://maildrop.cc")
+            .header("Referer", "https://maildrop.cc/")
             .header("Cache-Control", "no-store")
             .build()
 
         return try {
             client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return null
                 val raw = response.body?.string().orEmpty()
-                if (raw.isBlank()) return null
-                JSONObject(raw)
+                if (!response.isSuccessful) {
+                    lastDiagnostic = "HTTP ${response.code}"
+                    return null
+                }
+                if (raw.isBlank()) {
+                    lastDiagnostic = "Empty response"
+                    return null
+                }
+                val parsed = JSONObject(raw)
+                val errors = parsed.optJSONArray("errors")
+                if (errors != null && errors.length() > 0) {
+                    lastDiagnostic = errors.optJSONObject(0)?.optString("message").orEmpty().ifBlank { "GraphQL error" }
+                } else {
+                    lastDiagnostic = ""
+                }
+                parsed
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            lastDiagnostic = e.message?.take(60) ?: e.javaClass.simpleName
             null
         }
     }
@@ -176,25 +198,44 @@ class MaildropClient(val tabLabel: String) {
         excludeIds: Set<String> = emptySet(),
         excludeCodes: Set<String> = emptySet(),
         shouldAbort: () -> Boolean = { false },
+        onStatus: ((String) -> Unit)? = null,
     ): String? = withContext(Dispatchers.IO) {
         val mb = extractMailbox(email.ifBlank { mailboxName })
         if (mb.isBlank()) return@withContext null
 
         val deadline = System.currentTimeMillis() + timeoutMs
         val checkedNoCodeIds = mutableSetOf<String>()
+        var lastLoggedDiag = ""
+        var lastPollCount = 0
 
         while (System.currentTimeMillis() < deadline) {
             if (shouldAbort()) return@withContext null
+            lastPollCount++
             try {
                 val items = fetchInbox(mb)
-                val fresh = items.filter { it.id !in excludeIds && it.id !in checkedNoCodeIds }
+                if (lastDiagnostic.isNotBlank() && lastDiagnostic != lastLoggedDiag) {
+                    lastLoggedDiag = lastDiagnostic
+                    onStatus?.invoke("Maildrop API: $lastDiagnostic")
+                } else if (lastPollCount == 12 && items.isEmpty() && lastDiagnostic.isBlank()) {
+                    onStatus?.invoke("Maildrop inbox still empty — email may be delayed or filtered by sender.")
+                }
+
+                // Check newest messages first
+                val fresh = items.asReversed().filter { it.id !in excludeIds && it.id !in checkedNoCodeIds }
                 for (item in fresh) {
                     if (shouldAbort()) return@withContext null
+
+                    // Fast path: extract directly from subject line (saves an extra GraphQL call)
+                    val subjectCode = extractOtpCode(item.subject, "", "")
+                    if (!subjectCode.isNullOrBlank() && subjectCode !in excludeCodes && subjectCode.length in 5..8) {
+                        return@withContext subjectCode
+                    }
+
                     val msg = readFullMessage(mb, item.id)
                     val code = if (msg != null) {
                         extractOtpCode(msg.subject, msg.data, msg.html)
                     } else {
-                        extractOtpCode(item.subject, "", "")
+                        subjectCode
                     }
                     if (!code.isNullOrBlank() && code !in excludeCodes) {
                         return@withContext code
@@ -208,11 +249,11 @@ class MaildropClient(val tabLabel: String) {
 
             val rem = deadline - System.currentTimeMillis()
             if (rem <= 0L) break
-            val waitMs = minOf(POLL_INTERVAL_MS + rng.nextInt(1500).toLong(), rem)
+            val waitMs = minOf(POLL_INTERVAL_MS + rng.nextInt(400).toLong(), rem)
             var slept = 0L
             while (slept < waitMs) {
                 if (shouldAbort()) return@withContext null
-                val step = minOf(120L, waitMs - slept)
+                val step = minOf(100L, waitMs - slept)
                 delay(step)
                 slept += step
             }
@@ -223,8 +264,8 @@ class MaildropClient(val tabLabel: String) {
     companion object {
         const val MAILDROP_GRAPHQL_URL = "https://api.maildrop.cc/graphql"
         const val MAILDROP_DOMAIN = "maildrop.cc"
-        private const val POLL_INTERVAL_MS = 3000L
-        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private const val POLL_INTERVAL_MS = 1000L
+        private val JSON_MEDIA_TYPE = "application/json".toMediaType()
 
         private const val INBOX_QUERY =
             "query(\$mb:String!){inbox(mailbox:\$mb){id headerfrom subject date}}"
@@ -234,15 +275,16 @@ class MaildropClient(val tabLabel: String) {
             "mutation(\$mb:String!,\$id:String!){delete(mailbox:\$mb,id:\$id)}"
 
         private val PRIMARY_OTP_REGEX = Regex(
-            "(?i)(?:otp|one[\\s-]?time|verification|verify|passcode|pin|security\\s+code|login\\s+code|code|token)[^0-9A-Za-z]{0,20}(?:is\\s*[:\\-]?\\s*)?(\\d{3}[\\s-]\\d{3}|\\d{4,8})"
+            "(?i)(?:otp|one[\\s-]?time|verification|verify|passcode|pin|security\\s+code|login\\s+code|confirmation\\s+code|code|token)[^0-9A-Za-z]{0,24}(?:is\\s*[:\\-]?\\s*)?(\\d{3}[\\s-]\\d{3}|\\d{4,8})"
         )
         private val REVERSE_OTP_REGEX = Regex(
-            "(?i)\\b(\\d{3}[\\s-]\\d{3}|\\d{4,8})\\s+(?:is\\s+your\\s+|as\\s+your\\s+)?(?:otp|verification|verify|security|login|code|pin)"
+            "(?i)\\b(\\d{3}[\\s-]\\d{3}|\\d{4,8})\\s+(?:is\\s+your\\s+|as\\s+your\\s+)?(?:otp|verification|verify|security|login|confirmation|code|pin)"
         )
+        private val FALLBACK_6_TO_8_REGEX = Regex("\\b(\\d{6,8})\\b")
         private val FALLBACK_OTP_REGEX = Regex("\\b(\\d{4,8})\\b")
         private val HTML_TAG_REGEX = Regex("<[^>]+>")
         private val STYLE_SCRIPT_REGEX = Regex("<(style|script)[\\s\\S]*?</\\1>", RegexOption.IGNORE_CASE)
-        private val HEX_COLOR_REGEX = Regex("#[0-9a-f]{6}\\b", RegexOption.IGNORE_CASE)
+        private val HEX_COLOR_REGEX = Regex("#[0-9a-f]{3,8}\\b", RegexOption.IGNORE_CASE)
 
         fun stripHtml(html: String?): String {
             if (html.isNullOrBlank()) return ""
@@ -272,10 +314,14 @@ class MaildropClient(val tabLabel: String) {
                 val digits = cleanDigits(m)
                 if (digits.length in 4..8) return digits
             }
-            FALLBACK_OTP_REGEX.find(combined)?.groupValues?.getOrNull(1)?.let { m ->
+            // Prefer 6-8 digit numeric codes before 4-digit fallback (avoids picking years like 2026/2027)
+            FALLBACK_6_TO_8_REGEX.find(combined)?.groupValues?.getOrNull(1)?.let { m ->
                 val digits = cleanDigits(m)
-                if (digits.length in 4..8) return digits
+                if (digits.length in 6..8) return digits
             }
+            FALLBACK_OTP_REGEX.findAll(combined).map { cleanDigits(it.groupValues[1]) }
+                .firstOrNull { it.length in 4..8 && it !in setOf("2024", "2025", "2026", "2027", "2028", "0000") }
+                ?.let { return it }
             return null
         }
     }
