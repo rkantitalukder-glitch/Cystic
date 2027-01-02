@@ -219,8 +219,8 @@ class MaildropClient(val tabLabel: String) {
                     onStatus?.invoke("Maildrop API: $lastDiagnostic")
                 }
 
-                // Fallback check against Maildrop's altinbox alias if main inbox stays empty
-                if (items.isEmpty() && pollCount >= 4 && pollCount % 3 == 1) {
+                // Lightweight fallback check against Maildrop's altinbox alias if main inbox stays empty
+                if (items.isEmpty() && pollCount >= 6 && pollCount % 6 == 0) {
                     if (!checkedAltOnce && resolvedAlt.isBlank()) {
                         checkedAltOnce = true
                         resolvedAlt = fetchAltInboxName(mb)
@@ -270,7 +270,7 @@ class MaildropClient(val tabLabel: String) {
 
             val rem = deadline - System.currentTimeMillis()
             if (rem <= 0L) break
-            val waitMs = minOf(POLL_INTERVAL_MS + rng.nextInt(500).toLong(), rem)
+            val waitMs = minOf(POLL_INTERVAL_MS + rng.nextInt(400).toLong(), rem)
             var slept = 0L
             while (slept < waitMs) {
                 if (shouldAbort()) return@withContext null
@@ -285,7 +285,7 @@ class MaildropClient(val tabLabel: String) {
     companion object {
         const val MAILDROP_GRAPHQL_URL = "https://api.maildrop.cc/graphql"
         const val MAILDROP_DOMAIN = "maildrop.cc"
-        private const val POLL_INTERVAL_MS = 1400L
+        private const val POLL_INTERVAL_MS = 1200L
         private val JSON_MEDIA_TYPE = "application/json".toMediaType()
 
         private val sharedClient: OkHttpClient by lazy {
@@ -337,8 +337,38 @@ class MaildropClient(val tabLabel: String) {
                 .replace("&amp;", "&", ignoreCase = true)
                 .replace("&lt;", "<", ignoreCase = true)
                 .replace("&gt;", ">", ignoreCase = true)
+                .replace("&#064;", "@")
                 .replace(Regex("\\s+"), " ")
                 .trim()
+        }
+
+        private fun cleanRawEmailData(rawData: String?): String {
+            if (rawData.isNullOrBlank()) return ""
+            val trimmed = rawData.trimStart()
+            // Maildrop returns full RFC-822 SMTP source in `data`; drop SMTP/MIME headers if present
+            val bodyOnly = if (
+                trimmed.startsWith("Received:", ignoreCase = true) ||
+                trimmed.startsWith("DKIM-Signature:", ignoreCase = true) ||
+                trimmed.startsWith("Return-Path:", ignoreCase = true)
+            ) {
+                val crlfIdx = rawData.indexOf("\r\n\r\n")
+                val lfIdx = rawData.indexOf("\n\n")
+                val splitAt = when {
+                    crlfIdx >= 0 -> crlfIdx + 4
+                    lfIdx >= 0 -> lfIdx + 2
+                    else -> 0
+                }
+                rawData.substring(splitAt)
+            } else {
+                rawData
+            }
+            val decodedQp = bodyOnly
+                .replace("=\r\n", "")
+                .replace("=\n", "")
+                .replace("=3D", "=", ignoreCase = true)
+            return stripHtml(decodedQp)
+                .let { URL_REGEX.replace(it, " ") }
+                .let { HEX_COLOR_REGEX.replace(it, " ") }
         }
 
         private fun matchFromText(text: String): String? {
@@ -360,31 +390,37 @@ class MaildropClient(val tabLabel: String) {
             return null
         }
 
-        fun extractOtpCode(subject: String?, data: String?, html: String?): String? {
+        private fun fallbackFromText(text: String): String? {
+            if (text.isBlank()) return null
             val cleanDigits: (String) -> String = { raw -> raw.filter { it.isDigit() } }
-            val safeSubject = subject.orEmpty().trim()
-            if (safeSubject.isNotBlank()) {
-                matchFromText(safeSubject)?.let { return it }
-            }
-
-            val strippedHtml = stripHtml(html)
-            val combined = listOf(safeSubject, data.orEmpty(), strippedHtml)
-                .filter { it.isNotBlank() }
-                .joinToString(" ")
-                .let { URL_REGEX.replace(it, " ") }
-                .let { HEX_COLOR_REGEX.replace(it, " ") }
-            if (combined.isBlank()) return null
-
-            matchFromText(combined)?.let { return it }
-
-            // Prefer 6-8 digit numeric codes before 4-digit fallback (avoids picking years like 2026/2027)
-            FALLBACK_6_TO_8_REGEX.find(combined)?.groupValues?.getOrNull(1)?.let { m ->
+            FALLBACK_6_TO_8_REGEX.find(text)?.groupValues?.getOrNull(1)?.let { m ->
                 val digits = cleanDigits(m)
                 if (digits.length in 6..8) return digits
             }
-            FALLBACK_OTP_REGEX.findAll(combined).map { cleanDigits(it.groupValues[1]) }
+            return FALLBACK_OTP_REGEX.findAll(text)
+                .map { cleanDigits(it.groupValues[1]) }
                 .firstOrNull { it.length in 4..8 && it !in IGNORED_FALLBACK_CODES }
-                ?.let { return it }
+        }
+
+        fun extractOtpCode(subject: String?, data: String?, html: String?): String? {
+            val cleanSubject = subject.orEmpty()
+                .let { URL_REGEX.replace(it, " ") }
+                .let { HEX_COLOR_REGEX.replace(it, " ") }
+                .trim()
+            val cleanHtml = stripHtml(html)
+                .let { URL_REGEX.replace(it, " ") }
+                .let { HEX_COLOR_REGEX.replace(it, " ") }
+            val cleanData = cleanRawEmailData(data)
+
+            // Primary/reverse/FB match priority: subject -> cleaned HTML -> header-stripped data
+            matchFromText(cleanSubject)?.let { return it }
+            matchFromText(cleanHtml)?.let { return it }
+            matchFromText(cleanData)?.let { return it }
+
+            // Fallback numeric match priority: cleaned HTML -> subject -> header-stripped data
+            fallbackFromText(cleanHtml)?.let { return it }
+            fallbackFromText(cleanSubject)?.let { return it }
+            fallbackFromText(cleanData)?.let { return it }
             return null
         }
     }

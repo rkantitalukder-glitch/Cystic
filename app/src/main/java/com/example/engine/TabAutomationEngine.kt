@@ -647,7 +647,8 @@ class TabAutomationEngine(
         if (pre.optBoolean("onMetaHome") || pre.optBoolean("onHumanVerification") || pre.optBoolean("onSelfieUpload")) return
 
         val resendTargets = listOf("Send code again", "Resend code", "Send new code", "Resend")
-        val waveTimeouts = listOf(22_000L, 28_000L, 70_000L)
+        // Total 240s (4m) covers Maildrop's occasional 90–150s SMTP queue delays while fast tabs finish in ~3–7s
+        val waveTimeouts = listOf(15_000L, 20_000L, 30_000L, 60_000L, 115_000L)
 
         for (otpAttempt in 1..3) {
             if (!isRunningFlag || runToken != ctx.token) throw IllegalStateException("Aborted")
@@ -656,8 +657,10 @@ class TabAutomationEngine(
 
             var code = if (otpAttempt == 1) ctx.metaOtpCode else ""
             if (code.isBlank() || code in ctx.triedMetaCodes) {
-                recordLog("Polling Maildrop for OTP (${ctx.email}) [attempt $otpAttempt/3]...")
+                val waitStart = System.currentTimeMillis()
+                recordLog("Polling Maildrop for OTP (${ctx.email}) [attempt $otpAttempt/3, up to 240s]...")
                 var received: String? = null
+                var resendsClicked = 0
                 for (waveIdx in waveTimeouts.indices) {
                     if (!isRunningFlag || runToken != ctx.token) throw IllegalStateException("Aborted")
                     received = mailClient.waitForCode(
@@ -673,16 +676,20 @@ class TabAutomationEngine(
                     if (midState.optBoolean("onMetaHome") || midState.optBoolean("onHumanVerification") || midState.optBoolean("onSelfieUpload")) {
                         return
                     }
-                    if (waveIdx < waveTimeouts.lastIndex) {
+                    val elapsedSec = ((System.currentTimeMillis() - waitStart) / 1000L).coerceAtLeast(1L)
+                    if (waveIdx < waveTimeouts.lastIndex && resendsClicked < 3) {
                         val resendHit = dom.waitForElement(resendTargets, 1200L, autoScroll = false)
                         if (resendHit != null) {
+                            resendsClicked++
                             runCatching { dom.clickElement(listOf(resendHit) + resendTargets, 1800L) }
-                            recordLog("OTP delayed — clicked \"$resendHit\" (${waveIdx + 1}/${waveTimeouts.lastIndex}) and kept polling...")
+                            recordLog("OTP delayed (${elapsedSec}s) — clicked \"$resendHit\" ($resendsClicked/3) and kept polling...")
                             dom.interruptibleDelay(400L)
+                        } else {
+                            recordLog("OTP delayed (${elapsedSec}s) — continuing to poll ${ctx.email}...")
                         }
                     }
                 }
-                code = received ?: throw IllegalStateException("Meta OTP not received within 120s")
+                code = received ?: throw IllegalStateException("Meta OTP not received within 240s")
                 ctx.metaOtpCode = code
                 recordLog("Received Meta OTP: $code")
             }

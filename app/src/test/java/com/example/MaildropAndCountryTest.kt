@@ -69,6 +69,14 @@ class MaildropAndCountryTest {
                 html = null,
             )
         )
+        assertEquals(
+            "266209",
+            MaildropClient.extractOtpCode(
+                subject = "Confirm your email address for your new Meta account",
+                data = "Received: from 66-220-155-137.mail-mail.facebook.com\r\nDKIM-Signature: t=1798854534; s=s2048-2022-q3;\r\n\r\n<td style=3D\"color:#141823\">Confirmation code 266209</td>",
+                html = "<div>Please confirm your email address. Confirmation code 266209</div>",
+            )
+        )
         assertNull(
             MaildropClient.extractOtpCode(
                 subject = "Welcome",
