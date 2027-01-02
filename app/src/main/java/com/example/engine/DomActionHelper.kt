@@ -427,35 +427,98 @@ class DomActionHelper(
     suspend fun hasPhoneOnPage(digits: String): Boolean =
         controller.evalBoolean("Boolean(window.__MetaAutoDom && window.__MetaAutoDom.hasPhoneOnPage(${quote(digits)}))")
 
-    suspend fun selectPhoneCountry(country: Country2Fa): Boolean {
-        val cfg = JSONObject().apply {
-            put("code", country.code)
-            put("name", country.displayName)
-            put("dialCode", country.dialCode)
-            put("searchTerm", country.searchTerm)
-        }
+    data class CountryPickResult(
+        val hasPicker: Boolean,
+        val selected: Boolean,
+        val verified: Boolean,
+        val currentLabel: String = "",
+        val mode: String = "",
+    )
+
+    private fun countryConfig(country: Country2Fa): JSONObject = JSONObject().apply {
+        put("code", country.code)
+        put("name", country.displayName)
+        put("dialCode", country.dialCode)
+        put("searchTerm", country.searchTerm)
+    }
+
+    suspend fun isPhoneCountrySelected(country: Country2Fa): Boolean {
+        val cfg = countryConfig(country)
+        val res = controller.evalJsonObject("window.__MetaAutoDom && window.__MetaAutoDom.verifyPhoneCountrySelected($cfg)")
+        return res?.optBoolean("matched", false) == true
+    }
+
+    suspend fun selectPhoneCountry(country: Country2Fa): CountryPickResult {
+        val cfg = countryConfig(country)
         val res = controller.evalJsonObject("window.__MetaAutoDom && window.__MetaAutoDom.selectPhoneCountry($cfg)")
-        if (res == null) return false
-        if (res.optBoolean("selected", false)) return true
+            ?: return CountryPickResult(hasPicker = false, selected = false, verified = false)
+
+        if (res.optBoolean("selected", false)) {
+            val verified = res.optBoolean("verified", false) || isPhoneCountrySelected(country)
+            return CountryPickResult(
+                hasPicker = true,
+                selected = true,
+                verified = verified,
+                currentLabel = res.optString("current", ""),
+                mode = res.optString("mode", ""),
+            )
+        }
+
         if (res.optBoolean("openedPicker", false)) {
-            interruptibleDelay(320L)
-            for (attempt in 0 until 6) {
-                if (isAborted()) return false
+            interruptibleDelay(280L)
+            var picked = false
+            var pickedLabel = ""
+            for (attempt in 0 until 8) {
+                if (isAborted()) {
+                    return CountryPickResult(hasPicker = true, selected = false, verified = false)
+                }
                 val pickRes = controller.evalJsonObject(
                     "window.__MetaAutoDom && window.__MetaAutoDom.pickCountryInModal($cfg)"
                 )
                 if (pickRes?.optBoolean("selected", false) == true) {
-                    interruptibleDelay(280L)
-                    return true
+                    picked = true
+                    pickedLabel = pickRes.optString("label", "")
+                    break
                 }
                 interruptibleDelay(if (pickRes?.optBoolean("typedSearch", false) == true) 360L else 220L)
+            }
+            if (picked) {
+                interruptibleDelay(300L)
+                var verified = false
+                var currentLabel = pickedLabel
+                for (check in 0 until 4) {
+                    if (isAborted()) break
+                    val verifyRes = controller.evalJsonObject(
+                        "window.__MetaAutoDom && window.__MetaAutoDom.verifyPhoneCountrySelected($cfg)"
+                    )
+                    if (verifyRes?.optBoolean("matched", false) == true) {
+                        verified = true
+                        currentLabel = verifyRes.optString("current", pickedLabel)
+                        break
+                    }
+                    interruptibleDelay(180L)
+                }
+                return CountryPickResult(
+                    hasPicker = true,
+                    selected = true,
+                    verified = verified,
+                    currentLabel = currentLabel,
+                    mode = res.optString("mode", "modal"),
+                )
             }
             // Close modal if still open so phone input stays reachable
             runCatching { clickElement(listOf("Close", "Cancel", "Back", "button[aria-label*=\"Close\" i]"), 900L) }
             interruptibleDelay(180L)
-            return false
+            return CountryPickResult(hasPicker = true, selected = false, verified = false, mode = res.optString("mode", ""))
         }
-        return res.optBoolean("hasPicker", false)
+
+        return CountryPickResult(
+            hasPicker = res.optBoolean("hasPicker", false),
+            selected = false,
+            verified = false,
+            currentLabel = res.optString("current", ""),
+            mode = res.optString("mode", ""),
+        )
     }
 
     suspend fun clickDeleteEmailConfirm(allowPre: Boolean = true): JSONObject =

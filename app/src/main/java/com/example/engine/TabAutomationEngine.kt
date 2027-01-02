@@ -26,16 +26,16 @@ import java.util.concurrent.atomic.AtomicLong
  * Exact 29-step state machine ported faithfully from the user's background.js.
  *
  * Each tab owns its own TabAutomationEngine instance, its own isolated
- * PriyoMailClient (private CookieJar), its own IsolatedWebViewController
- * (separate Chromium profile when MULTI_PROFILE is supported), and its own
- * independent TabContext & logs.
+ * MaildropClient (isolated maildrop.cc mailbox), its own
+ * IsolatedWebViewController (separate Chromium profile when MULTI_PROFILE
+ * is supported), and its own independent TabContext & logs.
  */
 class TabAutomationEngine(
     val tabIndex: Int,
     val tabLabel: String,
     private val scope: CoroutineScope,
     val controller: IsolatedWebViewController,
-    private val mailClient: PriyoMailClient,
+    private val mailClient: MaildropClient,
     private val selfieRepository: SelfieRepository,
     private val passwordProvider: () -> String,
     private val countryProvider: () -> Country2Fa,
@@ -175,7 +175,7 @@ class TabAutomationEngine(
                     lastMessage = "Ready to automate",
                 )
             }
-            recordLog("Wiped isolated browser cookies, storage, and Priyo Mail session.")
+            recordLog("Wiped isolated browser cookies, storage, and Maildrop session.")
         }
     }
 
@@ -627,13 +627,13 @@ class TabAutomationEngine(
             ctx.email = mailClient.generateRandomEmail()
             ctx.emailGenerated = true
             _state.update { it.copy(tempMail = ctx.email) }
-            recordLog("Generated isolated Priyo Mail: ${ctx.email}")
+            recordLog("Generated isolated Maildrop inbox: ${ctx.email}")
         }
         ctx.preMetaMailIds.addAll(mailClient.getInboxMailIds(ctx.email))
         ensureEmailSeated(ctx.email)
         dom.clickElement(listOf("Continue", "Next", "Save", "Send code", "button[type=\"submit\"]"))
         dom.waitForElement(CODE_SCREEN_TARGETS, 5500L)
-        recordLog("Switched to Priyo Mail (${ctx.email}) — waiting for OTP...")
+        recordLog("Switched to Maildrop (${ctx.email}) — waiting for OTP...")
     }
 
     private suspend fun stepFillMetaCode(ctx: TabContext) {
@@ -647,7 +647,7 @@ class TabAutomationEngine(
 
             var code = if (otpAttempt == 1) ctx.metaOtpCode else ""
             if (code.isBlank() || code in ctx.triedMetaCodes) {
-                recordLog("Polling Priyo Mail for OTP (${ctx.email}) [attempt $otpAttempt/3]...")
+                recordLog("Polling Maildrop for OTP (${ctx.email}) [attempt $otpAttempt/3]...")
                 code = mailClient.waitForCode(
                     email = ctx.email,
                     timeoutMs = 120_000L,
@@ -1092,36 +1092,52 @@ class TabAutomationEngine(
         throw IllegalStateException("Phone number entry screen did not load")
     }
 
+    private suspend fun ensureCountrySelected(country: Country2Fa, stageLabel: String): DomActionHelper.CountryPickResult {
+        var last = DomActionHelper.CountryPickResult(hasPicker = false, selected = false, verified = false)
+        for (attempt in 1..3) {
+            last = runCatching { dom.selectPhoneCountry(country) }
+                .getOrDefault(DomActionHelper.CountryPickResult(hasPicker = false, selected = false, verified = false))
+            if (last.selected && last.verified) {
+                recordLog("$stageLabel country verified: ${country.displayName} (${country.dialCode}) [${last.currentLabel.ifBlank { last.mode }}]")
+                return last
+            }
+            if (last.selected && runCatching { dom.isPhoneCountrySelected(country) }.getOrDefault(false)) {
+                recordLog("$stageLabel country matched after pick: ${country.displayName} (${country.dialCode})")
+                return last.copy(verified = true)
+            }
+            if (attempt < 3) {
+                recordLog("$stageLabel country check attempt $attempt/3 for ${country.code} ${country.dialCode} (picker=${last.hasPicker}, cur=\"${last.currentLabel}\") — retrying...")
+                dom.interruptibleDelay(320L * attempt)
+            }
+        }
+        return last
+    }
+
     private suspend fun stepFillPhone2fa(ctx: TabContext) {
         val country = countryProvider()
         ctx.country = country
         val national = ctx.phone2faNational.ifBlank { PhoneAndIdentityGenerator.generatePhoneNumberForCountry(country) }
         var sel = dom.waitForElement(PHONE_SELECTORS, 14_000L)
             ?: throw IllegalStateException("2FA phone input field not found")
-        var hasPicker = runCatching { dom.selectPhoneCountry(country) }.getOrDefault(false)
-        if (!hasPicker) {
-            // Give first-time 2FA screen a moment to hydrate its custom country picker and retry once.
-            dom.interruptibleDelay(280L)
-            hasPicker = runCatching { dom.selectPhoneCountry(country) }.getOrDefault(false)
+        val countryRes = ensureCountrySelected(country, "2FA")
+        val hasPicker = countryRes.hasPicker
+        if (hasPicker && !countryRes.verified) {
+            throw IllegalStateException("Country picker did not switch to ${country.displayName} (${country.dialCode})")
         }
         if (hasPicker) {
-            dom.interruptibleDelay(220L)
+            dom.interruptibleDelay(200L)
             sel = dom.waitForElement(PHONE_SELECTORS, 2500L, autoScroll = false) ?: sel
         }
-        val phoneToFill = when {
-            country == Country2Fa.BD -> national
-            hasPicker -> national
-            else -> "${country.dialCode}$national"
-        }
-        val canonical = if (country == Country2Fa.BD) national else "${country.dialCode}$national"
+        val phoneToFill = if (hasPicker) national else "${country.dialCode}$national"
+        val canonical = "${country.dialCode}$national"
         ctx.phone2fa = canonical
         ctx.phone2faNational = national
         ctx.phone2faCountry = country
         _state.update { it.copy(phone2fa = canonical) }
 
-        dom.fillInput(sel, phoneToFill, matchDigitsOnly = country != Country2Fa.BD)
+        dom.fillInput(sel, phoneToFill, matchDigitsOnly = true)
         dom.interruptibleDelay(180L)
-        recordLog("Entered 2FA phone (${country.code}, picker=$hasPicker): $canonical")
+        recordLog("Entered 2FA phone (${country.code} ${country.dialCode}, picker=$hasPicker, verified=${countryRes.verified}): $phoneToFill")
 
         val initialUrl = controller.getUrl()
         val nextTargets = listOf("Next", "Continue", "button[type=\"submit\"]")
@@ -1317,12 +1333,16 @@ class TabAutomationEngine(
         }
         val sel = matchedTarget ?: throw IllegalStateException("Contact Point phone input not found")
 
-        val hasPicker = runCatching { dom.selectPhoneCountry(country) }.getOrDefault(false)
-        val fillVal = if (country == Country2Fa.BD || hasPicker) national else "${country.dialCode}$national"
+        val countryRes = ensureCountrySelected(country, "Contact Points")
+        val hasPicker = countryRes.hasPicker
+        if (hasPicker && !countryRes.verified) {
+            throw IllegalStateException("Contact Points country picker did not switch to ${country.displayName} (${country.dialCode})")
+        }
+        val fillVal = if (hasPicker) national else "${country.dialCode}$national"
         val combinedSel = PHONE_SELECTORS.joinToString(", ")
 
         val filled = runCatching {
-            dom.fillInput("$sel, $combinedSel", fillVal, matchDigitsOnly = country != Country2Fa.BD)
+            dom.fillInput("$sel, $combinedSel", fillVal, matchDigitsOnly = true)
         }.isSuccess
         if (!filled) {
             val okNear = dom.fillInputNearLabel("Enter mobile number", "$combinedSel, input[type=\"text\"]", fillVal)

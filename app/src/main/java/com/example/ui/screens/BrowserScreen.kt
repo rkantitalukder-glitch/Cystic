@@ -27,6 +27,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -41,10 +43,14 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -79,6 +85,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.engine.IsolatedWebViewController
 import com.example.model.AppSettings
 import com.example.model.AutomationSteps
@@ -127,6 +135,7 @@ fun BrowserScreen(
     val anyRunning = tabStates.any { it.isRunning }
     val anyError = tabStates.any { it.status == TabRunStatus.Error }
     val anyCooldown = tabStates.any { it.status == TabRunStatus.Cooldown }
+    var showCountryPicker by remember { mutableStateOf(false) }
 
     // Fast staggered WebView mounting right after frame 1 so startup stays 60fps
     var mountedTabs by remember { mutableIntStateOf(0) }
@@ -221,7 +230,7 @@ fun BrowserScreen(
                         }
                     }
 
-                    // Country selector chips
+                    // Country selector chips (keeps default US/CA/BD/JP row + active custom country + All picker)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -229,14 +238,23 @@ fun BrowserScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Country2Fa.entries.forEach { country ->
-                            val selected = settings.selectedCountry == country
+                        val quickCountries = remember(settings.selectedCountry) {
+                            val defaults = Country2Fa.QUICK_DEFAULTS
+                            if (defaults.any { it.code == settings.selectedCountry.code }) {
+                                defaults
+                            } else {
+                                listOf(settings.selectedCountry) + defaults
+                            }
+                        }
+                        quickCountries.forEach { country ->
+                            val selected = settings.selectedCountry.code == country.code
                             CountryChip(
                                 country = country,
                                 selected = selected,
                                 onClick = { onCountrySelect(country) },
                             )
                         }
+                        AllCountriesChip(onClick = { showCountryPicker = true })
                     }
 
                     // Large Purple -> Orange Start Automation button
@@ -344,6 +362,17 @@ fun BrowserScreen(
                 onToggleRun = { onToggleTab(zIdx) },
                 onWipe = { onWipeTab(zIdx) },
                 onClose = { onZoomTab(null) },
+            )
+        }
+
+        if (showCountryPicker) {
+            CountryPickerDialog(
+                selected = settings.selectedCountry,
+                onSelect = { country ->
+                    onCountrySelect(country)
+                    showCountryPicker = false
+                },
+                onDismiss = { showCountryPicker = false },
             )
         }
     }
@@ -556,6 +585,234 @@ private fun CountryChip(
             color = if (selected) TextPrimary else TextSecondary,
             maxLines = 1,
         )
+    }
+}
+
+@Composable
+private fun AllCountriesChip(onClick: () -> Unit) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val shape = CircleShape
+    Row(
+        modifier = Modifier
+            .iosPressScale(interactionSource, pressedScale = 0.94f)
+            .clip(shape)
+            .background(
+                Brush.horizontalGradient(
+                    listOf(NeonPurple.copy(alpha = 0.22f), NeonOrange.copy(alpha = 0.16f))
+                )
+            )
+            .border(
+                width = 1.dp,
+                color = NeonPurpleBright.copy(alpha = 0.55f),
+                shape = shape,
+            )
+            .clickable(
+                interactionSource = interactionSource,
+                indication = ripple(color = NeonCyan),
+                onClick = onClick,
+            )
+            .padding(horizontal = 11.dp, vertical = 6.dp)
+            .testTag("country_all_picker"),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Public,
+            contentDescription = "Select any country",
+            tint = NeonCyan,
+            modifier = Modifier.size(13.dp),
+        )
+        Spacer(modifier = Modifier.width(4.dp))
+        Text(
+            text = "All (${Country2Fa.entries.size})",
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 11.sp,
+            ),
+            color = TextPrimary,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun CountryPickerDialog(
+    selected: Country2Fa,
+    onSelect: (Country2Fa) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(query) {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) {
+            Country2Fa.entries
+        } else {
+            Country2Fa.entries.filter { c ->
+                c.displayName.lowercase().contains(q) ||
+                    c.code.lowercase().contains(q) ||
+                    c.dialCode.contains(q) ||
+                    c.dialCode.removePrefix("+").contains(q)
+            }
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 28.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .background(DeepSpaceBg)
+                .border(1.2.dp, GlassBorderLight, RoundedCornerShape(24.dp))
+                .padding(14.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.76f),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.Public,
+                            contentDescription = null,
+                            tint = NeonCyan,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Select Country (${filtered.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextPrimary,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(CircleShape)
+                            .clickable(onClick = onDismiss)
+                            .padding(8.dp)
+                            .testTag("close_country_picker"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Close country picker",
+                            tint = TextSecondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+
+                // Search field matching glass styling
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(GlassInputFill)
+                        .border(1.dp, GlassBorderSubtle, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = "Search country",
+                        tint = NeonCyan,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        if (query.isEmpty()) {
+                            Text(
+                                text = "Search country name, code or +dial",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        BasicTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            singleLine = true,
+                            textStyle = TextStyle(
+                                fontFamily = MaterialTheme.typography.bodyMedium.fontFamily,
+                                fontSize = 13.sp,
+                                color = TextPrimary,
+                            ),
+                            cursorBrush = SolidColor(NeonCyan),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("country_search_input"),
+                        )
+                    }
+                }
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    items(filtered, key = { it.code }) { country ->
+                        val isSelected = country.code == selected.code
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    if (isSelected) NeonCyan.copy(alpha = 0.16f)
+                                    else Color.White.copy(alpha = 0.04f)
+                                )
+                                .border(
+                                    width = 0.8.dp,
+                                    color = if (isSelected) NeonCyan.copy(alpha = 0.7f) else GlassBorderSubtle,
+                                    shape = RoundedCornerShape(12.dp),
+                                )
+                                .clickable { onSelect(country) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                .testTag("country_option_${country.code.lowercase()}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(text = country.flag, fontSize = 16.sp)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = country.displayName,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    ),
+                                    color = TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "${country.code} · ${country.dialCode}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isSelected) NeonCyan else TextMuted,
+                                )
+                            }
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "Selected",
+                                    tint = NeonCyan,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

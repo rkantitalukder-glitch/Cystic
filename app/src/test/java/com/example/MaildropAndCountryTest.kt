@@ -1,0 +1,103 @@
+package com.example
+
+import com.example.engine.MaildropClient
+import com.example.engine.PhoneAndIdentityGenerator
+import com.example.model.Country2Fa
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class MaildropAndCountryTest {
+
+    @Test
+    fun maildropExtractOtpHandlesPrimaryReverseFallbackAndHtml() {
+        assertEquals(
+            "482910",
+            MaildropClient.extractOtpCode(
+                subject = "Your verification code",
+                data = "Use verification code: 482910 to continue",
+                html = null,
+            )
+        )
+        assertEquals(
+            "731904",
+            MaildropClient.extractOtpCode(
+                subject = "Meta security",
+                data = "731 904 is your login code",
+                html = null,
+            )
+        )
+        assertEquals(
+            "915320",
+            MaildropClient.extractOtpCode(
+                subject = "Confirm",
+                data = "",
+                html = "<style>.a{color:#123456;}</style><div>Your OTP is <b>915-320</b></div>",
+            )
+        )
+        assertEquals(
+            "54321",
+            MaildropClient.extractOtpCode(
+                subject = "Security notice",
+                data = "54321",
+                html = null,
+            )
+        )
+        assertNull(
+            MaildropClient.extractOtpCode(
+                subject = "Welcome",
+                data = "Thanks for joining!",
+                html = "<div style=\"color:#654321\">Hello</div>",
+            )
+        )
+    }
+
+    @Test
+    fun countryCatalogSupportsAllRegionsAndUniqueCodes() {
+        val all = Country2Fa.entries
+        assertTrue("Expected >= 190 countries, got ${all.size}", all.size >= 190)
+
+        val codes = all.map { it.code.uppercase() }
+        assertEquals("Country ISO codes must be unique", codes.size, codes.toSet().size)
+
+        for (c in all) {
+            assertEquals("ISO code length must be 2 for ${c.displayName}", 2, c.code.length)
+            assertTrue("Dial code must start with + for ${c.code}", c.dialCode.startsWith("+"))
+            assertTrue("Dial code must contain digits for ${c.code}", c.dialCode.drop(1).all { it.isDigit() })
+            assertEquals(c.code, Country2Fa.normalize(c.code.lowercase()).code)
+        }
+
+        // Verify key countries resolve properly
+        assertEquals("+1", Country2Fa.normalize("US").dialCode)
+        assertEquals("+1", Country2Fa.normalize("CA").dialCode)
+        assertEquals("+880", Country2Fa.normalize("BD").dialCode)
+        assertEquals("+81", Country2Fa.normalize("JP").dialCode)
+        assertEquals("+44", Country2Fa.normalize("GB").dialCode)
+        assertEquals("+91", Country2Fa.normalize("IN").dialCode)
+        assertEquals("+92", Country2Fa.normalize("PK").dialCode)
+        assertEquals("+966", Country2Fa.normalize("SA").dialCode)
+        assertEquals("+971", Country2Fa.normalize("AE").dialCode)
+        assertEquals("+49", Country2Fa.normalize("DE").dialCode)
+        assertEquals("+55", Country2Fa.normalize("BR").dialCode)
+        assertEquals("+234", Country2Fa.normalize("NG").dialCode)
+    }
+
+    @Test
+    fun phoneGeneratorProducesValidDigitsForEveryCountry() {
+        for (country in Country2Fa.entries) {
+            val phone = PhoneAndIdentityGenerator.generatePhoneNumberForCountry(country)
+            assertNotNull(phone)
+            assertTrue("Phone for ${country.code} must be digits only: $phone", phone.all { it.isDigit() })
+            assertTrue("Phone length for ${country.code} out of range: $phone", phone.length in 7..12)
+        }
+
+        assertEquals(10, PhoneAndIdentityGenerator.generatePhoneNumberForCountry(Country2Fa.US).length)
+        assertEquals(10, PhoneAndIdentityGenerator.generatePhoneNumberForCountry(Country2Fa.CA).length)
+        assertEquals(11, PhoneAndIdentityGenerator.generatePhoneNumberForCountry(Country2Fa.BD).length)
+        assertEquals(10, PhoneAndIdentityGenerator.generatePhoneNumberForCountry(Country2Fa.JP).length)
+        assertTrue(PhoneAndIdentityGenerator.generatePhoneNumberForCountry(Country2Fa.normalize("GB")).startsWith("7"))
+        assertTrue(PhoneAndIdentityGenerator.generatePhoneNumberForCountry(Country2Fa.normalize("BD")).startsWith("019"))
+    }
+}

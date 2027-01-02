@@ -1046,119 +1046,321 @@
     },
 
     selectPhoneCountry(cfg) {
-      const code = String(cfg.code || "").toUpperCase();
-      const name = String(cfg.name || "").toLowerCase();
-      const dial = String(cfg.dialCode || "").trim();
-      const matches = (raw) => {
-        const t = String(raw || "").replace(/\s+/g, " ").trim().toLowerCase();
-        if (code === "CA") return t.includes("canada");
-        if (code === "US") return !t.includes("minor outlying") && !t.includes("virgin islands") && (t.includes("united states") || (/\b(us|usa)\b/.test(t) && t.includes("+1")));
-        if (code === "JP") return t.includes("japan") || t.includes("+81");
-        if (code === "BD") return t.includes("bangladesh") || t.includes("+880");
-        return t.includes(name);
-      };
+      const helper = this.__buildCountryMatcher(cfg);
+      const { code, dial, name, aliases, dialDigits, isSharedDial, matchesExact, matchesLoose, matchesDialOnly } = helper;
 
+      // 1. Native <select> element
       for (const sel of queryDeep("select").filter((s) => isVisible(s) && !s.disabled)) {
         const opts = Array.from(sel.options || []);
-        if (!opts.some((o) => /\+\d{1,4}|bangladesh|united states|canada|japan/i.test(o.textContent + " " + o.value))) continue;
-        const m = opts.find((o) => matches(o.textContent + " " + o.value));
+        if (!opts.some((o) => /\+\d{1,4}|united states|canada|bangladesh|japan|united kingdom|india/i.test((o.textContent || "") + " " + (o.value || "")))) continue;
+        const m =
+          opts.find((o) => matchesExact((o.textContent || "") + " " + (o.value || ""))) ||
+          opts.find((o) => matchesLoose((o.textContent || "") + " " + (o.value || ""))) ||
+          (!isSharedDial ? opts.find((o) => matchesDialOnly((o.textContent || "") + " " + (o.value || ""))) : null);
         if (m) {
           const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, "value")?.set;
           if (setter) setter.call(sel, m.value); else sel.value = m.value;
           sel.dispatchEvent(new Event("input", { bubbles: true }));
           sel.dispatchEvent(new Event("change", { bubbles: true }));
-          return { hasPicker: true, selected: true, mode: "native" };
+          const verifiedText = String(m.textContent || m.value || "").trim();
+          return { hasPicker: true, selected: true, verified: true, current: verifiedText, mode: "native" };
         }
       }
 
-      // Meta Accounts Center custom country row: "<Country Name> (+XXX)" or "<Country Name> +XXX" with or without "Change"
-      const bodyText = ((document.body && document.body.innerText) || "").replace(/\s+/g, " ");
-      const countryLineMatch = bodyText.match(/(?:united states|canada|bangladesh|japan|[a-z][a-z\s]{2,30})\s*\(?\+\d{1,4}\)?/i);
-      if (countryLineMatch) {
-        const curLabel = countryLineMatch[0];
-        if (matches(curLabel)) {
-          return { hasPicker: true, selected: true, alreadySelected: true, current: curLabel, mode: "custom" };
+      // 2. Inspect currently displayed country picker label/button near phone input or Change button
+      const currentInfo = this.__readCurrentPhoneCountry();
+      if (currentInfo.hasPicker && currentInfo.label) {
+        if (matchesExact(currentInfo.label) || matchesLoose(currentInfo.label) || (!isSharedDial && matchesDialOnly(currentInfo.label))) {
+          return { hasPicker: true, selected: true, verified: true, alreadySelected: true, current: currentInfo.label, mode: currentInfo.mode };
         }
       }
 
+      // 3. Explicit "Change" / "Change country" button (Meta Accounts Center)
       const changeBtns = queryDeep('button, a, [role="button"], [role="link"], span, div').filter((el) => {
         if (!isVisible(el) || !isEnabled(el)) return false;
         const l = getLabel(el);
-        return l === "change" || l === "change country" || l === "change country code";
+        return l === "change" || l === "change country" || l === "change country code" || l === "edit country";
       });
       if (changeBtns.length > 0) {
         const btn = changeBtns.find((el) => el.tagName === "BUTTON" || el.tagName === "A" || el.getAttribute("role") === "button") || changeBtns[0];
         dispatchFullClick(btn);
-        return { hasPicker: true, selected: false, openedPicker: true, mode: "custom-change", dial };
+        return { hasPicker: true, selected: false, openedPicker: true, current: currentInfo.label || "", mode: "custom-change", dial, code, name };
       }
 
-      // Direct combobox / button country picker used on first-time 2FA Add phone number screen
-      const pickerBtns = queryDeep('[role="combobox"], button, [role="button"], [aria-haspopup="listbox"], [aria-haspopup="dialog"]').filter((el) => {
-        if (!isVisible(el) || !isEnabled(el)) return false;
-        const l = getLabel(el);
-        const aria = (el.getAttribute("aria-label") || "").toLowerCase();
-        if (!l && !aria) return false;
-        if (l.length > 48) return false;
-        if (/^(next|continue|back|close|cancel|save|done)$/.test(l)) return false;
-        return /\(?\+\d{1,4}\)?/.test(l) ||
-          /country code|select country|change country/.test(aria) ||
-          /^(united states|canada|bangladesh|japan|us|ca|bd|jp)\b/i.test(l);
-      });
+      // 4. Direct combobox / button / dropdown picker used on 2FA & Contact Points screens
+      const pickerBtns = this.__findCountryPickerButtons();
       if (pickerBtns.length > 0) {
         const bestPicker = pickerBtns.find((el) => /\(?\+\d{1,4}\)?/.test(getLabel(el))) || pickerBtns[0];
-        if (matches(getLabel(bestPicker))) {
-          return { hasPicker: true, selected: true, alreadySelected: true, current: getLabel(bestPicker), mode: "custom-combobox" };
+        const curLbl = getLabel(bestPicker);
+        if (matchesExact(curLbl) || matchesLoose(curLbl) || (!isSharedDial && matchesDialOnly(curLbl))) {
+          return { hasPicker: true, selected: true, verified: true, alreadySelected: true, current: curLbl, mode: "custom-combobox" };
         }
         dispatchFullClick(bestPicker);
-        return { hasPicker: true, selected: false, openedPicker: true, mode: "custom-combobox", dial };
+        return { hasPicker: true, selected: false, openedPicker: true, current: curLbl, mode: "custom-combobox", dial, code, name };
       }
 
-      return { hasPicker: false, selected: false };
+      // 5. Fallback: if a visible row shows "<Country> (+XXX)" without a separate button tag, click it directly
+      const rowNodes = queryDeep('[role="button"], [tabindex="0"], button, a, label, span, div').filter((el) => {
+        if (!isVisible(el) || !isEnabled(el)) return false;
+        const t = getLabel(el);
+        return t.length >= 4 && t.length <= 46 && /\(?\+\d{1,4}\)?/.test(t) && !/enter|phone|mobile|confirm|code|sms|whatsapp/.test(t);
+      });
+      if (rowNodes.length > 0) {
+        const row = rowNodes[rowNodes.length - 1];
+        const rowLbl = getLabel(row);
+        if (matchesExact(rowLbl) || matchesLoose(rowLbl) || (!isSharedDial && matchesDialOnly(rowLbl))) {
+          return { hasPicker: true, selected: true, verified: true, alreadySelected: true, current: rowLbl, mode: "custom-row" };
+        }
+        dispatchFullClick(row.closest('button, a, [role="button"], [tabindex="0"]') || row);
+        return { hasPicker: true, selected: false, openedPicker: true, current: rowLbl, mode: "custom-row", dial, code, name };
+      }
+
+      return { hasPicker: false, selected: false, verified: false, dialDigits, aliasesCount: aliases.length };
+    },
+
+    verifyPhoneCountrySelected(cfg) {
+      const { matchesExact, matchesLoose, matchesDialOnly, isSharedDial } = this.__buildCountryMatcher(cfg);
+      for (const sel of queryDeep("select").filter((s) => isVisible(s) && !s.disabled)) {
+        const selectedOpt = sel.options && sel.options[sel.selectedIndex];
+        if (selectedOpt) {
+          const txt = ((selectedOpt.textContent || "") + " " + (selectedOpt.value || "")).trim();
+          if (matchesExact(txt) || matchesLoose(txt) || (!isSharedDial && matchesDialOnly(txt))) {
+            return { matched: true, hasPicker: true, current: txt, mode: "native" };
+          }
+        }
+      }
+      const cur = this.__readCurrentPhoneCountry();
+      if (cur.label) {
+        const ok = matchesExact(cur.label) || matchesLoose(cur.label) || (!isSharedDial && matchesDialOnly(cur.label));
+        return { matched: ok, hasPicker: true, current: cur.label, mode: cur.mode };
+      }
+      return { matched: false, hasPicker: cur.hasPicker, current: "", mode: cur.mode || "" };
     },
 
     pickCountryInModal(cfg) {
-      const code = String(cfg.code || "").toUpperCase();
-      const name = String(cfg.name || "").toLowerCase();
-      const searchTerm = String(cfg.searchTerm || cfg.name || "").trim();
-      const matches = (raw) => {
-        const t = String(raw || "").replace(/\s+/g, " ").trim().toLowerCase();
-        if (code === "CA") return t.includes("canada");
-        if (code === "US") return !t.includes("minor outlying") && !t.includes("virgin islands") && (t.includes("united states") || /\busa\b/.test(t));
-        if (code === "JP") return t.includes("japan") || t.includes("+81");
-        if (code === "BD") return t.includes("bangladesh") || t.includes("+880");
-        return t.includes(name);
+      const { searchTerm, aliases, matchesExact, matchesLoose, matchesDialOnly, isSharedDial } = this.__buildCountryMatcher(cfg);
+      const dialog = document.querySelector('[role="dialog"], [role="listbox"], [aria-modal="true"]') || document.body;
+
+      // Always prefer narrowing virtualized React country modals using the search box first
+      const searchInp = Array.from(dialog.querySelectorAll('input[type="search"], input[type="text"], input[placeholder*="search" i], input[aria-label*="search" i], input[role="combobox"]'))
+        .find((el) => isVisible(el) && !el.disabled && !el.readOnly);
+
+      const getRows = () =>
+        Array.from(dialog.querySelectorAll('label, [role="radio"], [role="option"], [role="button"], button, li, div[tabindex="0"]'))
+          .filter((el) => {
+            if (!isVisible(el) || !isEnabled(el)) return false;
+            const l = getLabel(el);
+            if (!l || l.length > 72) return false;
+            if (/^(save|done|confirm|select|ok|cancel|close|back|next|continue)$/.test(l)) return false;
+            return true;
+          });
+
+      const pickFromRows = (rows) => {
+        const scored = [];
+        for (const el of rows) {
+          const l = getLabel(el);
+          let score = 0;
+          if (matchesExact(l)) score = 100;
+          else if (matchesLoose(l)) score = 70;
+          else if (!isSharedDial && matchesDialOnly(l)) score = 40;
+          if (score === 0) continue;
+          if (/\(?\+\d{1,4}\)?/.test(l)) score += 15;
+          if (el.getAttribute("role") === "radio" || el.getAttribute("role") === "option" || el.tagName === "LABEL" || el.tagName === "LI") score += 10;
+          // Prefer smaller, tighter row elements over large wrapper divs
+          score -= Math.min(20, Math.floor(l.length / 6));
+          scored.push({ el, score, label: l });
+        }
+        scored.sort((a, b) => b.score - a.score);
+        return scored[0] || null;
       };
 
-      const dialog = document.querySelector('[role="dialog"], [role="listbox"], [aria-modal="true"]') || document.body;
-      const rows = Array.from(dialog.querySelectorAll('label, [role="radio"], [role="option"], [role="button"], button, li, div[tabindex="0"]'))
-        .filter((el) => isVisible(el) && isEnabled(el));
-      const matchedRow = rows.find((el) => {
-        const l = getLabel(el);
-        return l.length <= 60 && matches(l) && /\(?\+\d{1,4}\)?|united states|canada|bangladesh|japan/i.test(l);
-      }) || rows.find((el) => {
-        const l = getLabel(el);
-        return l.length <= 45 && matches(l);
-      });
-
-      if (matchedRow) {
-        dispatchFullClick(matchedRow);
+      const rowsBefore = getRows();
+      const hitBefore = pickFromRows(rowsBefore);
+      if (hitBefore) {
+        const clickable = hitBefore.el.closest('[role="radio"], [role="option"], label, li, button, [role="button"]') || hitBefore.el;
+        dispatchFullClick(clickable);
         const saveBtn = Array.from(dialog.querySelectorAll('button, [role="button"]'))
           .find((b) => isVisible(b) && isEnabled(b) && /^(save|done|confirm|select|ok)$/.test(getLabel(b)));
         if (saveBtn) {
           dispatchFullClick(saveBtn);
         }
-        return { ok: true, selected: true, label: getLabel(matchedRow) };
+        return { ok: true, selected: true, label: hitBefore.label };
       }
 
-      // If not immediately visible, type into modal search box so React filters the country list
-      const searchInp = Array.from(dialog.querySelectorAll('input[type="search"], input[type="text"], input[placeholder*="search" i], input[aria-label*="search" i]'))
-        .find((el) => isVisible(el) && !el.disabled);
-      if (searchInp && searchTerm && String(searchInp.value || "").toLowerCase() !== searchTerm.toLowerCase()) {
-        dispatchReactValue(searchInp, searchTerm, false);
-        return { ok: false, typedSearch: true };
+      if (searchInp) {
+        const curVal = String(searchInp.value || "").trim().toLowerCase();
+        const terms = [searchTerm, ...aliases].map((t) => String(t || "").trim()).filter(Boolean);
+        const targetTerm = terms.find((t) => t.toLowerCase() === curVal) ? null : (terms[0] || "");
+        if (targetTerm && curVal !== targetTerm.toLowerCase()) {
+          dispatchReactValue(searchInp, targetTerm, false);
+          return { ok: false, typedSearch: true, term: targetTerm };
+        }
       }
 
-      return { ok: false, selected: false };
+      return { ok: false, selected: false, rowCount: rowsBefore.length };
+    },
+
+    __normalizeCountryText(raw) {
+      let s = String(raw || "");
+      try { s = s.normalize("NFD").replace(/[\u0300-\u036f]/g, ""); } catch {}
+      return s
+        .replace(/[\u2018\u2019\u02BC]/g, "'")
+        .replace(/[^a-z0-9+\s'()-]/gi, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .toLowerCase();
+    },
+
+    __buildCountryMatcher(cfg) {
+      const code = String((cfg && cfg.code) || "").trim().toUpperCase();
+      const name = this.__normalizeCountryText((cfg && cfg.name) || "");
+      const dial = String((cfg && cfg.dialCode) || "").trim();
+      const dialDigits = dial.replace(/\D+/g, "");
+      const searchTerm = String((cfg && cfg.searchTerm) || (cfg && cfg.name) || "").trim();
+
+      const SHARED_DIALS = new Set(["1", "7", "44", "61", "212", "262", "358", "590", "599", "672"]);
+      const isSharedDial = SHARED_DIALS.has(dialDigits);
+
+      const ALIAS_MAP = {
+        US: ["united states", "united states of america", "usa"],
+        CA: ["canada"],
+        GB: ["united kingdom", "uk", "great britain", "england"],
+        BD: ["bangladesh"],
+        JP: ["japan"],
+        KR: ["south korea", "korea, republic of", "republic of korea"],
+        KP: ["north korea", "democratic people's republic of korea"],
+        RU: ["russia", "russian federation"],
+        AE: ["united arab emirates", "uae"],
+        TR: ["turkey", "turkiye"],
+        CZ: ["czech republic", "czechia"],
+        CI: ["cote d'ivoire", "ivory coast"],
+        CD: ["congo (drc)", "democratic republic of the congo", "dr congo", "drc"],
+        CG: ["congo", "republic of the congo"],
+        CV: ["cape verde", "cabo verde"],
+        TL: ["timor-leste", "east timor"],
+        MK: ["north macedonia", "macedonia"],
+        SZ: ["eswatini", "swaziland"],
+        VN: ["vietnam", "viet nam"],
+        MM: ["myanmar", "burma"],
+        PS: ["palestine", "palestinian territory", "state of palestine"],
+        LA: ["laos", "lao"],
+        BN: ["brunei", "brunei darussalam"],
+        SY: ["syria", "syrian arab republic"],
+        IR: ["iran", "islamic republic of iran"],
+        VE: ["venezuela", "bolivarian republic of venezuela"],
+        BO: ["bolivia", "plurinational state of bolivia"],
+        TZ: ["tanzania", "united republic of tanzania"],
+        MD: ["moldova", "republic of moldova"],
+        FM: ["micronesia", "federated states of micronesia"],
+        HK: ["hong kong", "hong kong sar"],
+        MO: ["macau", "macao"],
+        TW: ["taiwan"],
+        NL: ["netherlands", "holland"],
+      };
+
+      const EXCLUDE_RULES = {
+        US: ["minor outlying", "virgin islands", "american samoa"],
+        GB: ["virgin islands", "british indian ocean"],
+        DM: ["dominican"],
+        NE: ["nigeria"],
+        GN: ["guinea-bissau", "equatorial guinea", "papua new guinea"],
+        CG: ["democratic republic", "drc", "(drc)"],
+        SD: ["south sudan"],
+        WS: ["american samoa"],
+        IN: ["indonesia", "british indian ocean"],
+        KR: ["north korea", "democratic people"],
+        KP: ["south korea", "republic of korea"],
+      };
+
+      const aliases = Array.from(new Set([name, ...(ALIAS_MAP[code] || [])].map((a) => this.__normalizeCountryText(a)).filter(Boolean)));
+      const excludes = EXCLUDE_RULES[code] || [];
+      const dialRegex = dialDigits ? new RegExp("(?:^|[^0-9])\\+?" + dialDigits + "(?:$|[^0-9])") : null;
+      const hasDial = (t) => Boolean(dialDigits && t.includes("+" + dialDigits) && dialRegex && dialRegex.test(t));
+      const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const wordMatch = (t, phrase) => new RegExp("(?:^|[^a-z0-9])" + esc(phrase) + "(?:$|[^a-z0-9])").test(t);
+      const isExcluded = (t) => {
+        if (code === "CD" && t.includes("republic of the congo") && !t.includes("democratic")) return true;
+        return excludes.some((ex) => t.includes(ex));
+      };
+
+      const matchesExact = (raw) => {
+        const t = this.__normalizeCountryText(raw);
+        if (!t || isExcluded(t)) return false;
+        const nameHit = aliases.some((a) => wordMatch(t, a));
+        if (nameHit && hasDial(t)) return true;
+        if (nameHit && t.length <= 42 && !/\+\d{1,4}/.test(t)) return true;
+        if (code && hasDial(t) && wordMatch(t, code.toLowerCase())) return true;
+        return false;
+      };
+
+      const matchesLoose = (raw) => {
+        const t = this.__normalizeCountryText(raw);
+        if (!t || isExcluded(t)) return false;
+        // Never treat a row with a DIFFERENT explicit dial code as matching
+        const explicitDial = t.match(/\+\d{1,4}/);
+        if (explicitDial && dialDigits && explicitDial[0] !== "+" + dialDigits) return false;
+        return aliases.some((a) => wordMatch(t, a));
+      };
+
+      const matchesDialOnly = (raw) => {
+        if (!dialDigits || isSharedDial) return false;
+        const t = this.__normalizeCountryText(raw);
+        if (!t || isExcluded(t)) return false;
+        return hasDial(t);
+      };
+
+      return { code, name, dial, dialDigits, searchTerm, aliases, isSharedDial, matchesExact, matchesLoose, matchesDialOnly };
+    },
+
+    __findCountryPickerButtons() {
+      return queryDeep('[role="combobox"], button, [role="button"], [aria-haspopup="listbox"], [aria-haspopup="dialog"]').filter((el) => {
+        if (!isVisible(el) || !isEnabled(el)) return false;
+        const l = getLabel(el);
+        const aria = (el.getAttribute("aria-label") || "").toLowerCase();
+        if (!l && !aria) return false;
+        if (l.length > 56) return false;
+        if (/^(next|continue|back|close|cancel|save|done|change|confirm|submit|delete|remove)$/.test(l)) return false;
+        return /\(?\+\d{1,4}\)?/.test(l) ||
+          /country code|country\/region|select country|change country|dial code|calling code/.test(aria);
+      });
+    },
+
+    __readCurrentPhoneCountry() {
+      // Check combobox/picker buttons first (highest accuracy)
+      const pickers = this.__findCountryPickerButtons();
+      if (pickers.length > 0) {
+        const best = pickers.find((el) => /\(?\+\d{1,4}\)?/.test(getLabel(el))) || pickers[0];
+        const lbl = (best.innerText || best.textContent || best.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim();
+        if (lbl) return { hasPicker: true, label: lbl, mode: "custom-combobox" };
+      }
+
+      // Check label immediately adjacent to a "Change" button
+      const changeBtns = queryDeep('button, a, [role="button"], [role="link"], span, div').filter((el) => {
+        if (!isVisible(el)) return false;
+        const l = getLabel(el);
+        return l === "change" || l === "change country" || l === "change country code";
+      });
+      if (changeBtns.length > 0) {
+        let cur = changeBtns[0].parentElement;
+        for (let d = 0; d < 3 && cur; d++) {
+          const txt = (cur.innerText || cur.textContent || "").replace(/\s+/g, " ").trim();
+          const m = txt.match(/([A-Za-z][A-Za-z\s'().-]{1,42}\s*\(?\+\d{1,4}\)?)/);
+          if (m && m[1]) {
+            const clean = m[1].replace(/\bchange\b/i, "").trim();
+            return { hasPicker: true, label: clean, mode: "custom-change" };
+          }
+          cur = cur.parentElement;
+        }
+      }
+
+      // Fallback: inspect visible short text line with "(+XXX)" anywhere in form/main
+      const scope = document.querySelector('[role="dialog"], [role="main"], main, form') || document.body;
+      const bodyText = ((scope && scope.innerText) || "").replace(/\s+/g, " ");
+      const lineMatch = bodyText.match(/([A-Za-z][A-Za-z\s'().-]{1,40}\s*\(\+\d{1,4}\))/);
+      if (lineMatch && lineMatch[1]) {
+        return { hasPicker: true, label: lineMatch[1].trim(), mode: "custom" };
+      }
+      return { hasPicker: false, label: "", mode: "" };
     },
 
     clickDeleteEmailConfirm(allowPre) {

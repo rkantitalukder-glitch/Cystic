@@ -22,7 +22,7 @@ import kotlinx.coroutines.launch
 /**
  * Coordinates the 4 completely isolated browser tabs (T1, T2, T3, T4):
  * - Each tab has its own IsolatedWebViewController (separate WebView profile)
- * - Each tab has its own PriyoMailClient (separate OkHttp CookieJar)
+ * - Each tab has its own MaildropClient (isolated maildrop.cc mailbox)
  * - Each tab has its own TabAutomationEngine coroutine & context
  */
 class AutomationManager(
@@ -48,7 +48,7 @@ class AutomationManager(
 
         for (idx in 0..3) {
             val label = "T${idx + 1}"
-            val mailClient = PriyoMailClient(label)
+            val mailClient = MaildropClient(label)
             lateinit var engineRef: TabAutomationEngine
 
             val controller = IsolatedWebViewController(

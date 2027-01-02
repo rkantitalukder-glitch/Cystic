@@ -381,7 +381,7 @@ fun ExtensionsScreen(
                 }
 
                 Text(
-                    text = "Each tab uses its own WebView profile and its own Priyo Mail CookieJar so cookies, storage, and OTP codes never collide.",
+                    text = "Each tab uses its own WebView profile and its own isolated Maildrop mailbox so cookies, storage, and OTP codes never collide.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary,
                 )
