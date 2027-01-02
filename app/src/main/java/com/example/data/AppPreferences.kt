@@ -19,6 +19,7 @@ class AppPreferences(context: Context) {
         blockMedia = prefs.getBoolean(KEY_BLOCK_MEDIA, true),
         autoExportXlsx = prefs.getBoolean(KEY_AUTO_EXPORT_XLSX, true),
         desktopUserAgent = prefs.getBoolean(KEY_DESKTOP_UA, false),
+        keepScreenOn = prefs.getBoolean(KEY_KEEP_SCREEN_ON, false),
     )
 
     fun setPassword(password: String) {
@@ -46,11 +47,17 @@ class AppPreferences(context: Context) {
         _settings.value = _settings.value.copy(desktopUserAgent = enabled)
     }
 
+    fun setKeepScreenOn(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_KEEP_SCREEN_ON, enabled).apply()
+        _settings.value = _settings.value.copy(keepScreenOn = enabled)
+    }
+
     companion object {
         private const val KEY_PASSWORD = "account_password"
         private const val KEY_COUNTRY = "selected_country"
         private const val KEY_BLOCK_MEDIA = "block_media"
         private const val KEY_AUTO_EXPORT_XLSX = "auto_export_xlsx"
         private const val KEY_DESKTOP_UA = "desktop_user_agent"
+        private const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
     }
 }

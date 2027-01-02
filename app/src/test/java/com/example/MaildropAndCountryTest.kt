@@ -53,6 +53,22 @@ class MaildropAndCountryTest {
                 html = null,
             )
         )
+        assertEquals(
+            "649201",
+            MaildropClient.extractOtpCode(
+                subject = "FB-649201 is your confirmation code",
+                data = "Use this code to verify.",
+                html = null,
+            )
+        )
+        assertEquals(
+            "654321",
+            MaildropClient.extractOtpCode(
+                subject = "Action needed",
+                data = "Visit https://meta.com/track/999888777 — 654321 is your Meta AI code",
+                html = null,
+            )
+        )
         assertNull(
             MaildropClient.extractOtpCode(
                 subject = "Welcome",

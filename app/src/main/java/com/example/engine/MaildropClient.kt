@@ -22,13 +22,6 @@ import java.util.concurrent.TimeUnit
 class MaildropClient(val tabLabel: String) {
     private val rng = SecureRandom()
 
-    private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
-        .writeTimeout(10, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .build()
-
     @Volatile
     var mailboxEmail: String = ""
         private set
@@ -37,12 +30,16 @@ class MaildropClient(val tabLabel: String) {
     private var mailboxName: String = ""
 
     @Volatile
+    private var altMailboxName: String = ""
+
+    @Volatile
     var lastDiagnostic: String = ""
         private set
 
     fun resetSession() {
         mailboxEmail = ""
         mailboxName = ""
+        altMailboxName = ""
         lastDiagnostic = ""
     }
 
@@ -78,14 +75,11 @@ class MaildropClient(val tabLabel: String) {
             .post(body.toRequestBody(JSON_MEDIA_TYPE))
             .header("Content-Type", "application/json")
             .header("Accept", "application/json")
-            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36")
-            .header("Origin", "https://maildrop.cc")
-            .header("Referer", "https://maildrop.cc/")
             .header("Cache-Control", "no-store")
             .build()
 
         return try {
-            client.newCall(request).execute().use { response ->
+            sharedClient.newCall(request).execute().use { response ->
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     lastDiagnostic = "HTTP ${response.code}"
@@ -112,16 +106,13 @@ class MaildropClient(val tabLabel: String) {
 
     suspend fun generateRandomEmail(): String = withContext(Dispatchers.IO) {
         resetSession()
+        val firstName = MAILBOX_NAMES[rng.nextInt(MAILBOX_NAMES.size)]
         val letters = "abcdefghijklmnopqrstuvwxyz"
-        val prefix = buildString {
-            append("otp")
-            repeat(3) { append(letters[rng.nextInt(letters.length)]) }
-        }
-        val tabTag = tabLabel.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")
         var email = ""
-        for (attempt in 0 until 10) {
+        for (attempt in 0 until 12) {
             val digits = 100000 + rng.nextInt(900000)
-            val mb = if (attempt == 0) "$prefix$tabTag$digits" else "$prefix$digits${rng.nextInt(99)}"
+            val suffix = if (attempt == 0) "" else "${letters[rng.nextInt(letters.length)]}"
+            val mb = "$firstName$suffix$digits"
             val candidate = "$mb@$MAILDROP_DOMAIN"
             if (PhoneAndIdentityGenerator.registerTempMail(candidate)) {
                 mailboxName = mb
@@ -131,7 +122,7 @@ class MaildropClient(val tabLabel: String) {
             }
         }
         if (email.isBlank()) {
-            val fallbackMb = "otp${System.currentTimeMillis() % 10_000_000L}${rng.nextInt(99)}"
+            val fallbackMb = "user${System.currentTimeMillis() % 10_000_000L}${rng.nextInt(99)}"
             val candidate = "$fallbackMb@$MAILDROP_DOMAIN"
             PhoneAndIdentityGenerator.registerTempMail(candidate)
             mailboxName = fallbackMb
@@ -160,6 +151,12 @@ class MaildropClient(val tabLabel: String) {
             )
         }
         return out
+    }
+
+    private fun fetchAltInboxName(mailbox: String): String {
+        val vars = JSONObject().put("mb", mailbox)
+        val root = graphqlPost(ALT_INBOX_QUERY, vars) ?: return ""
+        return root.optJSONObject("data")?.optString("altinbox", "").orEmpty().trim()
     }
 
     private fun readFullMessage(mailbox: String, id: String): MailMessage? {
@@ -206,18 +203,42 @@ class MaildropClient(val tabLabel: String) {
         val deadline = System.currentTimeMillis() + timeoutMs
         val checkedNoCodeIds = mutableSetOf<String>()
         var lastLoggedDiag = ""
-        var lastPollCount = 0
+        var pollCount = 0
+        var resolvedAlt = if (mb == mailboxName) altMailboxName else ""
+        var checkedAltOnce = false
 
         while (System.currentTimeMillis() < deadline) {
             if (shouldAbort()) return@withContext null
-            lastPollCount++
+            pollCount++
             try {
-                val items = fetchInbox(mb)
+                var targetMb = mb
+                var items = fetchInbox(mb)
+
                 if (lastDiagnostic.isNotBlank() && lastDiagnostic != lastLoggedDiag) {
                     lastLoggedDiag = lastDiagnostic
                     onStatus?.invoke("Maildrop API: $lastDiagnostic")
-                } else if (lastPollCount == 12 && items.isEmpty() && lastDiagnostic.isBlank()) {
-                    onStatus?.invoke("Maildrop inbox still empty — email may be delayed or filtered by sender.")
+                }
+
+                // Fallback check against Maildrop's altinbox alias if main inbox stays empty
+                if (items.isEmpty() && pollCount >= 4 && pollCount % 3 == 1) {
+                    if (!checkedAltOnce && resolvedAlt.isBlank()) {
+                        checkedAltOnce = true
+                        resolvedAlt = fetchAltInboxName(mb)
+                        if (mb == mailboxName && resolvedAlt.isNotBlank()) {
+                            altMailboxName = resolvedAlt
+                        }
+                    }
+                    if (resolvedAlt.isNotBlank() && !resolvedAlt.equals(mb, ignoreCase = true)) {
+                        val altItems = fetchInbox(resolvedAlt)
+                        if (altItems.isNotEmpty()) {
+                            targetMb = resolvedAlt
+                            items = altItems
+                        }
+                    }
+                }
+
+                if (pollCount == 8 && items.isEmpty() && lastDiagnostic.isBlank()) {
+                    onStatus?.invoke("Maildrop inbox ($mb) still empty — waiting for Meta email...")
                 }
 
                 // Check newest messages first
@@ -231,7 +252,7 @@ class MaildropClient(val tabLabel: String) {
                         return@withContext subjectCode
                     }
 
-                    val msg = readFullMessage(mb, item.id)
+                    val msg = readFullMessage(targetMb, item.id)
                     val code = if (msg != null) {
                         extractOtpCode(msg.subject, msg.data, msg.html)
                     } else {
@@ -249,7 +270,7 @@ class MaildropClient(val tabLabel: String) {
 
             val rem = deadline - System.currentTimeMillis()
             if (rem <= 0L) break
-            val waitMs = minOf(POLL_INTERVAL_MS + rng.nextInt(400).toLong(), rem)
+            val waitMs = minOf(POLL_INTERVAL_MS + rng.nextInt(500).toLong(), rem)
             var slept = 0L
             while (slept < waitMs) {
                 if (shouldAbort()) return@withContext null
@@ -264,27 +285,49 @@ class MaildropClient(val tabLabel: String) {
     companion object {
         const val MAILDROP_GRAPHQL_URL = "https://api.maildrop.cc/graphql"
         const val MAILDROP_DOMAIN = "maildrop.cc"
-        private const val POLL_INTERVAL_MS = 1000L
+        private const val POLL_INTERVAL_MS = 1400L
         private val JSON_MEDIA_TYPE = "application/json".toMediaType()
+
+        private val sharedClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(12, TimeUnit.SECONDS)
+                .readTimeout(15, TimeUnit.SECONDS)
+                .writeTimeout(12, TimeUnit.SECONDS)
+                .followRedirects(true)
+                .retryOnConnectionFailure(true)
+                .build()
+        }
+
+        private val MAILBOX_NAMES = listOf(
+            "alex", "ryan", "liam", "noah", "emma", "maya", "aria", "owen",
+            "caleb", "lucas", "nora", "clara", "ethan", "mason", "logan", "elena",
+            "daniel", "nathan", "grace", "hannah", "devon", "kieran", "chloe", "henry",
+            "jack", "oliver", "julian", "leo", "elijah", "sam", "mia", "zoe",
+        )
 
         private const val INBOX_QUERY =
             "query(\$mb:String!){inbox(mailbox:\$mb){id headerfrom subject date}}"
+        private const val ALT_INBOX_QUERY =
+            "query(\$mb:String!){altinbox(mailbox:\$mb)}"
         private const val MESSAGE_QUERY =
             "query(\$mb:String!,\$id:String!){message(mailbox:\$mb,id:\$id){id headerfrom subject date data html}}"
         private const val DELETE_MUTATION =
             "mutation(\$mb:String!,\$id:String!){delete(mailbox:\$mb,id:\$id)}"
 
+        private val FB_CODE_REGEX = Regex("(?i)\\bFB[-\\s]?(\\d{5,8})\\b")
         private val PRIMARY_OTP_REGEX = Regex(
             "(?i)(?:otp|one[\\s-]?time|verification|verify|passcode|pin|security\\s+code|login\\s+code|confirmation\\s+code|code|token)[^0-9A-Za-z]{0,24}(?:is\\s*[:\\-]?\\s*)?(\\d{3}[\\s-]\\d{3}|\\d{4,8})"
         )
         private val REVERSE_OTP_REGEX = Regex(
-            "(?i)\\b(\\d{3}[\\s-]\\d{3}|\\d{4,8})\\s+(?:is\\s+your\\s+|as\\s+your\\s+)?(?:otp|verification|verify|security|login|confirmation|code|pin)"
+            "(?i)\\b(\\d{3}[\\s-]\\d{3}|\\d{4,8})\\s+(?:is\\s+your\\s+|as\\s+your\\s+)(?:[a-z]+\\s+){0,3}(?:otp|verification|verify|security|login|confirmation|code|pin)"
         )
         private val FALLBACK_6_TO_8_REGEX = Regex("\\b(\\d{6,8})\\b")
         private val FALLBACK_OTP_REGEX = Regex("\\b(\\d{4,8})\\b")
         private val HTML_TAG_REGEX = Regex("<[^>]+>")
         private val STYLE_SCRIPT_REGEX = Regex("<(style|script)[\\s\\S]*?</\\1>", RegexOption.IGNORE_CASE)
+        private val URL_REGEX = Regex("https?://\\S+", RegexOption.IGNORE_CASE)
         private val HEX_COLOR_REGEX = Regex("#[0-9a-f]{3,8}\\b", RegexOption.IGNORE_CASE)
+        private val IGNORED_FALLBACK_CODES = setOf("2024", "2025", "2026", "2027", "2028", "0000")
 
         fun stripHtml(html: String?): String {
             if (html.isNullOrBlank()) return ""
@@ -292,35 +335,55 @@ class MaildropClient(val tabLabel: String) {
                 .let { HTML_TAG_REGEX.replace(it, " ") }
                 .replace("&nbsp;", " ", ignoreCase = true)
                 .replace("&amp;", "&", ignoreCase = true)
+                .replace("&lt;", "<", ignoreCase = true)
+                .replace("&gt;", ">", ignoreCase = true)
                 .replace(Regex("\\s+"), " ")
                 .trim()
         }
 
+        private fun matchFromText(text: String): String? {
+            if (text.isBlank()) return null
+            val cleanDigits: (String) -> String = { raw -> raw.filter { it.isDigit() } }
+
+            FB_CODE_REGEX.find(text)?.groupValues?.getOrNull(1)?.let { m ->
+                val digits = cleanDigits(m)
+                if (digits.length in 5..8) return digits
+            }
+            PRIMARY_OTP_REGEX.find(text)?.groupValues?.getOrNull(1)?.let { m ->
+                val digits = cleanDigits(m)
+                if (digits.length in 4..8) return digits
+            }
+            REVERSE_OTP_REGEX.find(text)?.groupValues?.getOrNull(1)?.let { m ->
+                val digits = cleanDigits(m)
+                if (digits.length in 4..8) return digits
+            }
+            return null
+        }
+
         fun extractOtpCode(subject: String?, data: String?, html: String?): String? {
+            val cleanDigits: (String) -> String = { raw -> raw.filter { it.isDigit() } }
+            val safeSubject = subject.orEmpty().trim()
+            if (safeSubject.isNotBlank()) {
+                matchFromText(safeSubject)?.let { return it }
+            }
+
             val strippedHtml = stripHtml(html)
-            val combined = listOf(subject.orEmpty(), data.orEmpty(), strippedHtml)
+            val combined = listOf(safeSubject, data.orEmpty(), strippedHtml)
                 .filter { it.isNotBlank() }
                 .joinToString(" ")
+                .let { URL_REGEX.replace(it, " ") }
                 .let { HEX_COLOR_REGEX.replace(it, " ") }
             if (combined.isBlank()) return null
 
-            val cleanDigits: (String) -> String = { raw -> raw.filter { it.isDigit() } }
+            matchFromText(combined)?.let { return it }
 
-            PRIMARY_OTP_REGEX.find(combined)?.groupValues?.getOrNull(1)?.let { m ->
-                val digits = cleanDigits(m)
-                if (digits.length in 4..8) return digits
-            }
-            REVERSE_OTP_REGEX.find(combined)?.groupValues?.getOrNull(1)?.let { m ->
-                val digits = cleanDigits(m)
-                if (digits.length in 4..8) return digits
-            }
             // Prefer 6-8 digit numeric codes before 4-digit fallback (avoids picking years like 2026/2027)
             FALLBACK_6_TO_8_REGEX.find(combined)?.groupValues?.getOrNull(1)?.let { m ->
                 val digits = cleanDigits(m)
                 if (digits.length in 6..8) return digits
             }
             FALLBACK_OTP_REGEX.findAll(combined).map { cleanDigits(it.groupValues[1]) }
-                .firstOrNull { it.length in 4..8 && it !in setOf("2024", "2025", "2026", "2027", "2028", "0000") }
+                .firstOrNull { it.length in 4..8 && it !in IGNORED_FALLBACK_CODES }
                 ?.let { return it }
             return null
         }

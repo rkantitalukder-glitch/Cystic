@@ -328,6 +328,7 @@ data class AppSettings(
     val blockMedia: Boolean = true,
     val autoExportXlsx: Boolean = true,
     val desktopUserAgent: Boolean = false,
+    val keepScreenOn: Boolean = false,
 )
 
 object AutomationSteps {

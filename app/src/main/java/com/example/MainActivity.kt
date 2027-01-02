@@ -1,7 +1,9 @@
 package com.example
 
+import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -22,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -85,6 +88,18 @@ private fun MetaAutoProRoot(
         }
     }
 
+    DisposableEffect(context, settings.keepScreenOn) {
+        val window = (context as? Activity)?.window
+        if (settings.keepScreenOn) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
     // Back from Vault or Extensions returns cleanly to Browser
     BackHandler(enabled = selectedDockTab != DockTab.Browser) {
         viewModel.selectDockTab(DockTab.Browser)
@@ -111,6 +126,7 @@ private fun MetaAutoProRoot(
                 zoomedTabIndex = zoomedTabIndex,
                 onPasswordChange = viewModel::setPassword,
                 onCountrySelect = viewModel::setCountry,
+                onKeepScreenOnToggle = { viewModel.setKeepScreenOn(!settings.keepScreenOn) },
                 onStartAll = viewModel::startAll,
                 onStopAll = viewModel::stopAll,
                 onToggleTab = viewModel::toggleTab,

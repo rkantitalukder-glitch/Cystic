@@ -130,6 +130,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         automationManager.setDesktopUa(enabled)
     }
 
+    fun setKeepScreenOn(enabled: Boolean) {
+        preferences.setKeepScreenOn(enabled)
+        _toastMessage.value = if (enabled) {
+            "Always Screen On enabled"
+        } else {
+            "Always Screen On disabled"
+        }
+    }
+
     fun startAll() {
         val pw = settings.value.password
         if (pw.length < 6) {

@@ -3,10 +3,12 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -37,6 +39,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.CloseFullscreen
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Home
@@ -49,6 +52,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Icon
@@ -125,6 +129,7 @@ fun BrowserScreen(
     zoomedTabIndex: Int?,
     onPasswordChange: (String) -> Unit,
     onCountrySelect: (Country2Fa) -> Unit,
+    onKeepScreenOnToggle: () -> Unit,
     onStartAll: () -> Unit,
     onStopAll: () -> Unit,
     onToggleTab: (Int) -> Unit,
@@ -163,111 +168,146 @@ fun BrowserScreen(
                 .padding(top = 6.dp, bottom = 110.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // --- TOP CONTROL PANEL ---
+            // --- TOP CONTROL PANEL (collapses when running so tabs expand) ---
             GlassCard(
-                cornerRadius = 22.dp,
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                cornerRadius = if (anyRunning) 18.dp else 22.dp,
+                contentPadding = PaddingValues(
+                    horizontal = if (anyRunning) 10.dp else 14.dp,
+                    vertical = if (anyRunning) 8.dp else 12.dp,
+                ),
                 glowColor = if (anyRunning) NeonEmerald else NeonPurple,
                 borderAccent = if (anyRunning) NeonCyan else null,
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                    // Header row: gradient title + glowing READY pill
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                Column(verticalArrangement = Arrangement.spacedBy(if (anyRunning) 0.dp else 9.dp)) {
+                    AnimatedVisibility(
+                        visible = !anyRunning,
+                        enter = expandVertically(tween(240)) + fadeIn(tween(200)),
+                        exit = shrinkVertically(tween(240)) + fadeOut(tween(150)),
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            GlossyIconBadge(
-                                icon = Icons.Rounded.AutoAwesome,
-                                contentDescription = "Meta Auto Pro",
-                                startColor = NeonPurple,
-                                endColor = NeonOrange,
-                                size = 30.dp,
-                                cornerRadius = 10.dp,
-                                iconSize = 16.dp,
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "META AUTO PRO",
-                                style = MaterialTheme.typography.titleLarge.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    letterSpacing = 0.8.sp,
-                                    brush = Brush.horizontalGradient(
-                                        listOf(NeonCyan, NeonPurpleBright, NeonOrange)
-                                    ),
-                                ),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        GlowingStatusPill(
-                            label = globalLabel,
-                            accentColor = globalColor,
-                            isPulsing = globalPulse,
-                            modifier = Modifier.testTag("global_status_pill"),
-                        )
-                    }
+                        Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                            // Header row: gradient title + Always Screen On toggle + glowing READY pill
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    GlossyIconBadge(
+                                        icon = Icons.Rounded.AutoAwesome,
+                                        contentDescription = "Meta Auto Pro",
+                                        startColor = NeonPurple,
+                                        endColor = NeonOrange,
+                                        size = 30.dp,
+                                        cornerRadius = 10.dp,
+                                        iconSize = 16.dp,
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "META AUTO PRO",
+                                        style = MaterialTheme.typography.titleLarge.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            letterSpacing = 0.8.sp,
+                                            brush = Brush.horizontalGradient(
+                                                listOf(NeonCyan, NeonPurpleBright, NeonOrange)
+                                            ),
+                                        ),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    KeepScreenOnButton(
+                                        enabled = settings.keepScreenOn,
+                                        onClick = onKeepScreenOnToggle,
+                                    )
+                                    GlowingStatusPill(
+                                        label = globalLabel,
+                                        accentColor = globalColor,
+                                        isPulsing = globalPulse,
+                                        modifier = Modifier.testTag("global_status_pill"),
+                                    )
+                                }
+                            }
 
-                    // Glossy rounded password input
-                    GlassPasswordField(
-                        password = settings.password,
-                        onPasswordChange = onPasswordChange,
-                    )
-
-                    // T1-T4 quick status chips
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        tabStates.forEachIndexed { idx, tab ->
-                            TabStatusChip(
-                                tab = tab,
-                                accent = tabAccentColor(idx),
-                                onClick = { onZoomTab(idx) },
-                                modifier = Modifier.weight(1f),
+                            // Glossy rounded password input
+                            GlassPasswordField(
+                                password = settings.password,
+                                onPasswordChange = onPasswordChange,
                             )
-                        }
-                    }
 
-                    // Country selector chips (keeps default US/CA/BD/JP row + active custom country + All picker)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        val quickCountries = remember(settings.selectedCountry) {
-                            val defaults = Country2Fa.QUICK_DEFAULTS
-                            if (defaults.any { it.code == settings.selectedCountry.code }) {
-                                defaults
-                            } else {
-                                listOf(settings.selectedCountry) + defaults
+                            // T1-T4 quick status chips
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                tabStates.forEachIndexed { idx, tab ->
+                                    TabStatusChip(
+                                        tab = tab,
+                                        accent = tabAccentColor(idx),
+                                        onClick = { onZoomTab(idx) },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+
+                            // Country selector chips (keeps default US/CA/BD/JP row + active custom country + All picker)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                val quickCountries = remember(settings.selectedCountry) {
+                                    val defaults = Country2Fa.QUICK_DEFAULTS
+                                    if (defaults.any { it.code == settings.selectedCountry.code }) {
+                                        defaults
+                                    } else {
+                                        listOf(settings.selectedCountry) + defaults
+                                    }
+                                }
+                                quickCountries.forEach { country ->
+                                    val selected = settings.selectedCountry.code == country.code
+                                    CountryChip(
+                                        country = country,
+                                        selected = selected,
+                                        onClick = { onCountrySelect(country) },
+                                    )
+                                }
+                                AllCountriesChip(onClick = { showCountryPicker = true })
                             }
                         }
-                        quickCountries.forEach { country ->
-                            val selected = settings.selectedCountry.code == country.code
-                            CountryChip(
-                                country = country,
-                                selected = selected,
-                                onClick = { onCountrySelect(country) },
-                            )
-                        }
-                        AllCountriesChip(onClick = { showCountryPicker = true })
                     }
 
-                    // Large Purple -> Orange Start Automation button
-                    NeonGradientButton(
-                        text = if (anyRunning) "Stop Automation" else "Start Automation",
-                        icon = if (anyRunning) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
-                        isRunning = anyRunning,
-                        onClick = { if (anyRunning) onStopAll() else onStartAll() },
+                    // Primary Start / Stop row (compact bar when running; keeps Always Screen On toggle reachable)
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                        height = 48.dp,
-                        cornerRadius = 16.dp,
-                        testTag = "start_automation_button",
-                    )
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        NeonGradientButton(
+                            text = if (anyRunning) "Stop Automation" else "Start Automation",
+                            icon = if (anyRunning) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                            isRunning = anyRunning,
+                            onClick = { if (anyRunning) onStopAll() else onStartAll() },
+                            modifier = Modifier.weight(1f),
+                            height = if (anyRunning) 46.dp else 48.dp,
+                            cornerRadius = 15.dp,
+                            testTag = "start_automation_button",
+                        )
+                        if (anyRunning) {
+                            KeepScreenOnButton(
+                                enabled = settings.keepScreenOn,
+                                onClick = onKeepScreenOnToggle,
+                            )
+                        }
+                    }
                 }
             }
 
@@ -375,6 +415,46 @@ fun BrowserScreen(
                 onDismiss = { showCountryPicker = false },
             )
         }
+    }
+}
+
+@Composable
+private fun KeepScreenOnButton(
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val shape = CircleShape
+    val accent = if (enabled) NeonAmber else TextMuted
+    Box(
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .iosPressScale(interactionSource, pressedScale = 0.9f)
+            .clip(shape)
+            .background(
+                if (enabled) NeonAmber.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.06f)
+            )
+            .border(
+                width = 1.dp,
+                color = if (enabled) NeonAmber.copy(alpha = 0.85f) else GlassBorderSubtle,
+                shape = shape,
+            )
+            .clickable(
+                interactionSource = interactionSource,
+                indication = ripple(color = accent),
+                onClick = onClick,
+            )
+            .padding(horizontal = 10.dp, vertical = 7.dp)
+            .testTag("keep_screen_on_button"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = if (enabled) Icons.Rounded.WbSunny else Icons.Rounded.Bedtime,
+            contentDescription = if (enabled) "Always Screen On: ON" else "Always Screen On: OFF",
+            tint = if (enabled) NeonAmber else TextSecondary,
+            modifier = Modifier.size(16.dp),
+        )
     }
 }
 
