@@ -1063,6 +1063,29 @@
       return { limited: false, accessDenied: false, cardVerification: false, reason: "" };
     },
 
+    clickExactOkDialogButton() {
+      const btnSel = 'button, [role="button"], input[type="button"], input[type="submit"], a[role="button"]';
+      const dialogs = queryDeep('[role="dialog"], [aria-modal="true"]').filter(isVisible);
+      // Prefer innermost/topmost visible dialog first
+      for (let i = dialogs.length - 1; i >= 0; i--) {
+        let localBtns = [];
+        try {
+          localBtns = Array.from(dialogs[i].querySelectorAll(btnSel));
+        } catch {}
+        const btns = localBtns.filter((b) => isVisible(b) && isEnabled(b) && getLabel(b) === "ok");
+        if (btns.length > 0) {
+          dispatchFullClick(btns[btns.length - 1]);
+          return { ok: true, inDialog: true };
+        }
+      }
+      const allBtns = queryDeep(btnSel).filter((b) => isVisible(b) && isEnabled(b) && getLabel(b) === "ok");
+      if (allBtns.length > 0) {
+        dispatchFullClick(allBtns[allBtns.length - 1]);
+        return { ok: true, inDialog: false };
+      }
+      return { ok: false };
+    },
+
     selectPhoneCountry(cfg) {
       const helper = this.__buildCountryMatcher(cfg);
       const { code, dial, name, aliases, dialDigits, isSharedDial, matchesExact, matchesLoose, matchesDialOnly } = helper;

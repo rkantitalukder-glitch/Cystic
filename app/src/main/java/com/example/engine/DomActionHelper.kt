@@ -424,6 +424,11 @@ class DomActionHelper(
         controller.evalJsonObject("window.__MetaAutoDom && window.__MetaAutoDom.detectRateLimitOrBlock()")
             ?: JSONObject()
 
+    suspend fun clickExactOkDialogButton(): Boolean {
+        val res = controller.evalJsonObject("window.__MetaAutoDom && window.__MetaAutoDom.clickExactOkDialogButton()")
+        return res?.optBoolean("ok", false) == true
+    }
+
     suspend fun hasPhoneOnPage(digits: String): Boolean =
         controller.evalBoolean("Boolean(window.__MetaAutoDom && window.__MetaAutoDom.hasPhoneOnPage(${quote(digits)}))")
 
