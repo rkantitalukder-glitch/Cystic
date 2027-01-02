@@ -1041,7 +1041,23 @@
       }
       const denied = ["you are not allowed to access this page at this time","not allowed to access this page","access denied"].find((p) => bodyLower.includes(p));
       if (denied) return { limited: true, accessDenied: true, cardVerification: false, reason: denied };
-      const limit = ["too many requests","temporarily blocked","temporarily restricted","we limit how often","rate limit","http 429","error 429","please wait a few minutes","unusual activity detected","suspicious activity","action blocked","try again later"].find((p) => bodyLower.includes(p));
+      const limit = [
+        "too many requests",
+        "requested emails too many times",
+        "error updating email",
+        "having trouble updating your email",
+        "temporarily blocked",
+        "temporarily restricted",
+        "we limit how often",
+        "rate limit",
+        "http 429",
+        "error 429",
+        "please wait a few minutes",
+        "unusual activity detected",
+        "suspicious activity",
+        "action blocked",
+        "try again later",
+      ].find((p) => bodyLower.includes(p));
       if (limit) return { limited: true, accessDenied: false, cardVerification: false, reason: limit };
       if (url.includes("rate_limit")) return { limited: true, accessDenied: false, cardVerification: false, reason: "rate_limit" };
       return { limited: false, accessDenied: false, cardVerification: false, reason: "" };

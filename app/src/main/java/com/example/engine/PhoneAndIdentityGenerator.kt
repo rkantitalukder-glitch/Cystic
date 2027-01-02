@@ -11,9 +11,24 @@ import java.util.Locale
  */
 object PhoneAndIdentityGenerator {
     private val rng = SecureRandom()
-    private val usedGmails: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
-    private val usedTempMails: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
-    private var emailNonce = 0
+    private val usedGmails: MutableSet<String> = Collections.synchronizedSet(LinkedHashSet())
+    private val usedTempMails: MutableSet<String> = Collections.synchronizedSet(LinkedHashSet())
+    private var onSaveGmails: ((Set<String>) -> Unit)? = null
+    private var onSaveTempMails: ((Set<String>) -> Unit)? = null
+    private var emailNonce = ((System.currentTimeMillis() / 100L) % 1_679_616L).toInt()
+
+    @Synchronized
+    fun attachHistory(
+        initialGmails: Set<String>,
+        initialTempMails: Set<String>,
+        persistGmails: (Set<String>) -> Unit,
+        persistTempMails: (Set<String>) -> Unit,
+    ) {
+        usedGmails.addAll(initialGmails.map { it.trim().lowercase(Locale.US) })
+        usedTempMails.addAll(initialTempMails.map { it.trim().lowercase(Locale.US) })
+        onSaveGmails = persistGmails
+        onSaveTempMails = persistTempMails
+    }
 
     private val GMAIL_PREFIXES = listOf(
         "alex", "ryan", "liam", "noah", "emma", "maya", "aria", "owen",
@@ -52,30 +67,46 @@ object PhoneAndIdentityGenerator {
 
     @Synchronized
     fun generateRandomGmail(): String {
-        emailNonce = (emailNonce + 1) % 1_679_616
+        emailNonce = (emailNonce + 1 + rng.nextInt(7)) % 1_679_616
         val prefix = GMAIL_PREFIXES[rng.nextInt(GMAIL_PREFIXES.size)]
         val letters = "abcdefghijklmnopqrstuvwxyz"
         val c1 = letters[rng.nextInt(letters.length)]
         val c2 = letters[rng.nextInt(letters.length)]
-        val digits = (1000 + rng.nextInt(9000)).toString()
-        val noncePart = emailNonce.toString(36).takeLast(2)
-        var candidate = "$prefix$c1$c2$digits$noncePart@gmail.com"
+        val timeTail = ((System.currentTimeMillis() / 1000L) % 1000L).toString().padStart(3, '0')
+        val digits = (100 + rng.nextInt(900)).toString()
+        val noncePart = emailNonce.toString(36).padStart(2, 'a').takeLast(2)
+        var candidate = "$prefix$c1$c2$timeTail$digits$noncePart@gmail.com"
         var guard = 0
-        while (usedGmails.contains(candidate.lowercase(Locale.US)) && guard < 20) {
-            val extra = (100 + rng.nextInt(900)).toString()
-            candidate = "$prefix$c1$extra$digits@gmail.com"
+        while (usedGmails.contains(candidate.lowercase(Locale.US)) && guard < 25) {
+            val extra = (1000 + rng.nextInt(9000)).toString()
+            candidate = "$prefix$c1$extra$timeTail@gmail.com"
             guard++
         }
-        usedGmails.add(candidate.lowercase(Locale.US))
+        val normalized = candidate.lowercase(Locale.US)
+        usedGmails.add(normalized)
+        trimAndPersist(usedGmails, onSaveGmails)
         return candidate
     }
 
+    @Synchronized
     fun registerTempMail(email: String): Boolean {
-        return usedTempMails.add(email.trim().lowercase(Locale.US))
+        val normalized = email.trim().lowercase(Locale.US)
+        if (normalized.isBlank() || !usedTempMails.add(normalized)) return false
+        trimAndPersist(usedTempMails, onSaveTempMails)
+        return true
     }
 
+    @Synchronized
     fun isTempMailUsed(email: String): Boolean {
         return usedTempMails.contains(email.trim().lowercase(Locale.US))
+    }
+
+    private fun trimAndPersist(set: MutableSet<String>, persist: ((Set<String>) -> Unit)?) {
+        while (set.size > 500) {
+            val first = set.iterator().next()
+            set.remove(first)
+        }
+        persist?.invoke(set.toSet())
     }
 
     fun generateRandomHumanName(): String {

@@ -331,8 +331,10 @@ class TabAutomationEngine(
     }
 
     private fun isRateLimitError(msg: String): Boolean =
-        Regex("rate limit|429|temporarily blocked|too many requests|action blocked", RegexOption.IGNORE_CASE)
-            .containsMatchIn(msg)
+        Regex(
+            "rate limit|429|temporarily blocked|too many requests|requested emails too many times|error updating email|trouble updating your email|action blocked",
+            RegexOption.IGNORE_CASE,
+        ).containsMatchIn(msg)
 
     private suspend fun executeStepWithRetry(stepName: String, ctx: TabContext) {
         var lastError: Exception? = null
@@ -635,9 +637,17 @@ class TabAutomationEngine(
         val submitTargets = listOf("Continue", "Next", "Save", "Send code", "button[type=\"submit\"]")
         dom.clickElement(submitTargets)
         val landed = dom.waitForElement(CODE_SCREEN_TARGETS, 6500L)
+        val postSubmitRate = dom.detectRateLimitOrBlock()
+        if (postSubmitRate.optBoolean("limited")) {
+            throw IllegalStateException("Rate limit detected (${postSubmitRate.optString("reason")})")
+        }
         if (landed == null && dom.waitForElement(EMAIL_SELECTORS, 250L, autoScroll = false) != null) {
             runCatching { dom.clickElement(submitTargets, 2500L) }
             dom.waitForElement(CODE_SCREEN_TARGETS, 5500L)
+            val retryRate = dom.detectRateLimitOrBlock()
+            if (retryRate.optBoolean("limited")) {
+                throw IllegalStateException("Rate limit detected (${retryRate.optString("reason")})")
+            }
         }
         recordLog("Switched to Maildrop (${ctx.email}) — waiting for OTP...")
     }
@@ -647,49 +657,64 @@ class TabAutomationEngine(
         if (pre.optBoolean("onMetaHome") || pre.optBoolean("onHumanVerification") || pre.optBoolean("onSelfieUpload")) return
 
         val resendTargets = listOf("Send code again", "Resend code", "Send new code", "Resend")
-        // Total 240s (4m) covers Maildrop's occasional 90–150s SMTP queue delays while fast tabs finish in ~3–7s
-        val waveTimeouts = listOf(15_000L, 20_000L, 30_000L, 60_000L, 115_000L)
+        // Wait quietly FIRST (no 15s spam!) because clicking "Send code again" early triggers
+        // Meta's "Too many requests" block across all 4 tabs. Allow at most 1 gentle resend after 150s+.
+        val initialQuietWaitMs = 150_000L + (tabIndex * 8_000L)
+        val postResendWaitMs = 90_000L
 
-        for (otpAttempt in 1..3) {
+        for (otpAttempt in 1..2) {
             if (!isRunningFlag || runToken != ctx.token) throw IllegalStateException("Aborted")
             val cur = dom.getMuseVerificationState()
             if (cur.optBoolean("onMetaHome") || cur.optBoolean("onHumanVerification") || cur.optBoolean("onSelfieUpload")) return
+            val curRate = dom.detectRateLimitOrBlock()
+            if (curRate.optBoolean("limited")) {
+                throw IllegalStateException("Rate limit detected (${curRate.optString("reason")})")
+            }
 
             var code = if (otpAttempt == 1) ctx.metaOtpCode else ""
             if (code.isBlank() || code in ctx.triedMetaCodes) {
                 val waitStart = System.currentTimeMillis()
-                recordLog("Polling Maildrop for OTP (${ctx.email}) [attempt $otpAttempt/3, up to 240s]...")
-                var received: String? = null
-                var resendsClicked = 0
-                for (waveIdx in waveTimeouts.indices) {
-                    if (!isRunningFlag || runToken != ctx.token) throw IllegalStateException("Aborted")
+                recordLog("Polling Maildrop quietly for OTP (${ctx.email}) [up to ${(initialQuietWaitMs + postResendWaitMs) / 1000L}s]...")
+                var received = mailClient.waitForCode(
+                    email = ctx.email,
+                    timeoutMs = initialQuietWaitMs,
+                    excludeIds = ctx.preMetaMailIds + ctx.metaMailExcludeIds,
+                    excludeCodes = ctx.triedMetaCodes,
+                    shouldAbort = { !isRunningFlag || runToken != ctx.token },
+                    onStatus = { statusMsg -> recordLog(statusMsg) },
+                )
+                if (received.isNullOrBlank()) {
+                    val midState = dom.getMuseVerificationState()
+                    if (midState.optBoolean("onMetaHome") || midState.optBoolean("onHumanVerification") || midState.optBoolean("onSelfieUpload")) {
+                        return
+                    }
+                    val midRate = dom.detectRateLimitOrBlock()
+                    if (midRate.optBoolean("limited")) {
+                        throw IllegalStateException("Rate limit detected (${midRate.optString("reason")})")
+                    }
+                    val elapsedSec = ((System.currentTimeMillis() - waitStart) / 1000L).coerceAtLeast(1L)
+                    val resendHit = dom.waitForElement(resendTargets, 1200L, autoScroll = false)
+                    if (resendHit != null) {
+                        runCatching { dom.clickElement(listOf(resendHit) + resendTargets, 1800L) }
+                        recordLog("No OTP after ${elapsedSec}s — clicked \"$resendHit\" once (1/1) and continuing to poll...")
+                        dom.interruptibleDelay(900L)
+                        val afterResendRate = dom.detectRateLimitOrBlock()
+                        if (afterResendRate.optBoolean("limited")) {
+                            throw IllegalStateException("Rate limit detected (${afterResendRate.optString("reason")})")
+                        }
+                    } else {
+                        recordLog("No OTP after ${elapsedSec}s — continuing to poll ${ctx.email}...")
+                    }
                     received = mailClient.waitForCode(
                         email = ctx.email,
-                        timeoutMs = waveTimeouts[waveIdx],
+                        timeoutMs = postResendWaitMs,
                         excludeIds = ctx.preMetaMailIds + ctx.metaMailExcludeIds,
                         excludeCodes = ctx.triedMetaCodes,
                         shouldAbort = { !isRunningFlag || runToken != ctx.token },
                         onStatus = { statusMsg -> recordLog(statusMsg) },
                     )
-                    if (!received.isNullOrBlank()) break
-                    val midState = dom.getMuseVerificationState()
-                    if (midState.optBoolean("onMetaHome") || midState.optBoolean("onHumanVerification") || midState.optBoolean("onSelfieUpload")) {
-                        return
-                    }
-                    val elapsedSec = ((System.currentTimeMillis() - waitStart) / 1000L).coerceAtLeast(1L)
-                    if (waveIdx < waveTimeouts.lastIndex && resendsClicked < 3) {
-                        val resendHit = dom.waitForElement(resendTargets, 1200L, autoScroll = false)
-                        if (resendHit != null) {
-                            resendsClicked++
-                            runCatching { dom.clickElement(listOf(resendHit) + resendTargets, 1800L) }
-                            recordLog("OTP delayed (${elapsedSec}s) — clicked \"$resendHit\" ($resendsClicked/3) and kept polling...")
-                            dom.interruptibleDelay(400L)
-                        } else {
-                            recordLog("OTP delayed (${elapsedSec}s) — continuing to poll ${ctx.email}...")
-                        }
-                    }
                 }
-                code = received ?: throw IllegalStateException("Meta OTP not received within 240s")
+                code = received ?: throw IllegalStateException("Meta OTP not received within ${(initialQuietWaitMs + postResendWaitMs) / 1000L}s")
                 ctx.metaOtpCode = code
                 recordLog("Received Meta OTP: $code")
             }
@@ -718,10 +743,14 @@ class TabAutomationEngine(
             }
             if (!rejected) return
             ctx.metaMailExcludeIds.addAll(mailClient.getInboxMailIds(ctx.email))
+            val rateBeforeRetry = dom.detectRateLimitOrBlock()
+            if (rateBeforeRetry.optBoolean("limited")) {
+                throw IllegalStateException("Rate limit detected (${rateBeforeRetry.optString("reason")})")
+            }
             val resend = dom.waitForElement(resendTargets, 1500L)
             if (resend != null) runCatching { dom.clickElement(listOf(resend) + resendTargets, 1800L) }
         }
-        throw IllegalStateException("Meta OTP failed after 3 attempts")
+        throw IllegalStateException("Meta OTP failed after 2 attempts")
     }
 
     private suspend fun stepHandleVerificationAndSelfie(ctx: TabContext) {

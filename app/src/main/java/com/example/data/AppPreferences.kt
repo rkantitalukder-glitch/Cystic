@@ -52,6 +52,20 @@ class AppPreferences(context: Context) {
         _settings.value = _settings.value.copy(keepScreenOn = enabled)
     }
 
+    fun getUsedGmails(): Set<String> =
+        prefs.getStringSet(KEY_USED_GMAILS, emptySet())?.toSet().orEmpty()
+
+    fun saveUsedGmails(emails: Set<String>) {
+        prefs.edit().putStringSet(KEY_USED_GMAILS, emails.toList().takeLast(MAX_SAVED_EMAILS).toSet()).apply()
+    }
+
+    fun getUsedTempMails(): Set<String> =
+        prefs.getStringSet(KEY_USED_TEMP_MAILS, emptySet())?.toSet().orEmpty()
+
+    fun saveUsedTempMails(emails: Set<String>) {
+        prefs.edit().putStringSet(KEY_USED_TEMP_MAILS, emails.toList().takeLast(MAX_SAVED_EMAILS).toSet()).apply()
+    }
+
     companion object {
         private const val KEY_PASSWORD = "account_password"
         private const val KEY_COUNTRY = "selected_country"
@@ -59,5 +73,8 @@ class AppPreferences(context: Context) {
         private const val KEY_AUTO_EXPORT_XLSX = "auto_export_xlsx"
         private const val KEY_DESKTOP_UA = "desktop_user_agent"
         private const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
+        private const val KEY_USED_GMAILS = "used_gmails_history"
+        private const val KEY_USED_TEMP_MAILS = "used_tempmails_history"
+        private const val MAX_SAVED_EMAILS = 500
     }
 }

@@ -43,6 +43,13 @@ class AutomationManager(
     val engines: List<TabAutomationEngine>
 
     init {
+        PhoneAndIdentityGenerator.attachHistory(
+            initialGmails = preferences.getUsedGmails(),
+            initialTempMails = preferences.getUsedTempMails(),
+            persistGmails = { preferences.saveUsedGmails(it) },
+            persistTempMails = { preferences.saveUsedTempMails(it) },
+        )
+
         val tempControllers = mutableListOf<IsolatedWebViewController>()
         val tempEngines = mutableListOf<TabAutomationEngine>()
 
@@ -125,9 +132,8 @@ class AutomationManager(
         engines.forEachIndexed { idx, engine ->
             if (!engine.state.value.isRunning) {
                 scope.launch {
-                    // Start T1 immediately and gently stagger T2-T4 so slow 4G bandwidth
-                    // is not starved by 4 concurrent meta.ai cold downloads at once.
-                    if (idx > 0) kotlinx.coroutines.delay(idx * 550L)
+                    // Stagger T2-T4 starts so 4 tabs don't hit Meta's email endpoint at the exact same instant
+                    if (idx > 0) kotlinx.coroutines.delay(idx * 1400L)
                     engine.start()
                 }
             }

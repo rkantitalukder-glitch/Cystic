@@ -108,11 +108,13 @@ class MaildropClient(val tabLabel: String) {
         resetSession()
         val firstName = MAILBOX_NAMES[rng.nextInt(MAILBOX_NAMES.size)]
         val letters = "abcdefghijklmnopqrstuvwxyz"
+        val timeTail = ((System.currentTimeMillis() / 100L) % 1000L).toString().padStart(3, '0')
         var email = ""
-        for (attempt in 0 until 12) {
-            val digits = 100000 + rng.nextInt(900000)
-            val suffix = if (attempt == 0) "" else "${letters[rng.nextInt(letters.length)]}"
-            val mb = "$firstName$suffix$digits"
+        for (attempt in 0 until 15) {
+            val rndDigits = (100 + rng.nextInt(900)).toString()
+            val c1 = letters[rng.nextInt(letters.length)]
+            val c2 = if (attempt == 0) "" else "${letters[rng.nextInt(letters.length)]}"
+            val mb = "$firstName$c1$c2$timeTail$rndDigits"
             val candidate = "$mb@$MAILDROP_DOMAIN"
             if (PhoneAndIdentityGenerator.registerTempMail(candidate)) {
                 mailboxName = mb
@@ -122,7 +124,7 @@ class MaildropClient(val tabLabel: String) {
             }
         }
         if (email.isBlank()) {
-            val fallbackMb = "user${System.currentTimeMillis() % 10_000_000L}${rng.nextInt(99)}"
+            val fallbackMb = "user${System.currentTimeMillis() % 1_000_000_000L}${rng.nextInt(99)}"
             val candidate = "$fallbackMb@$MAILDROP_DOMAIN"
             PhoneAndIdentityGenerator.registerTempMail(candidate)
             mailboxName = fallbackMb

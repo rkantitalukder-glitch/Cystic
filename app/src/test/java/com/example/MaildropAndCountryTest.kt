@@ -132,4 +132,26 @@ class MaildropAndCountryTest {
         assertTrue(PhoneAndIdentityGenerator.generatePhoneNumberForCountry(Country2Fa.normalize("GB")).startsWith("7"))
         assertTrue(PhoneAndIdentityGenerator.generatePhoneNumberForCountry(Country2Fa.normalize("BD")).startsWith("019"))
     }
+
+    @Test
+    fun emailHistoryPersistsAndPreventsDuplicates() {
+        val savedTemp = mutableSetOf<String>()
+        val savedGmail = mutableSetOf<String>()
+        PhoneAndIdentityGenerator.attachHistory(
+            initialGmails = setOf("oldtest123@gmail.com"),
+            initialTempMails = setOf("oldmail123@maildrop.cc"),
+            persistGmails = { savedGmail.clear(); savedGmail.addAll(it) },
+            persistTempMails = { savedTemp.clear(); savedTemp.addAll(it) },
+        )
+        assertTrue(PhoneAndIdentityGenerator.isTempMailUsed("oldmail123@maildrop.cc"))
+        assertEquals(false, PhoneAndIdentityGenerator.registerTempMail("OLDMAIL123@maildrop.cc"))
+        assertEquals(true, PhoneAndIdentityGenerator.registerTempMail("newunique987654@maildrop.cc"))
+        assertTrue(savedTemp.contains("newunique987654@maildrop.cc"))
+
+        val g1 = PhoneAndIdentityGenerator.generateRandomGmail()
+        val g2 = PhoneAndIdentityGenerator.generateRandomGmail()
+        assertTrue(g1 != g2)
+        assertTrue(savedGmail.contains(g1.lowercase()))
+        assertTrue(savedGmail.contains(g2.lowercase()))
+    }
 }
